@@ -19,12 +19,17 @@
     sessions: {}, // broker id → AccountSummary
     account: null,
     reports: {}, // broker id → last ConnectReport of this run
+    connectErrors: {},
     bars: [],
     busy: {},
     openCard: null,
     panel: null,
     settingsTab: "appearance",
-    chart: { broker: null, tf: "15m", generation: 0, lastTime: 0, wanted: null, request: 0, error: null },
+    densitySettings: null,
+    densityLoaded: false,
+    densityLoading: false,
+    densityLoadError: "",
+    chart: { broker: null, tf: "15m", generation: 0, lastTime: 0, wanted: null, request: 0, error: null, loading: false },
   };
 
   const esc = (s) =>
@@ -138,6 +143,12 @@
     lamp.title = text;
   }
 
+  function showFeedWarning(message) {
+    const status = $("chartStatus");
+    status.hidden = !message;
+    status.textContent = message ? `${t("Live updates paused · last price may be stale.")} ${message}` : "";
+  }
+
   async function loadChart(broker) {
     if (!broker || !S.sessions[broker]) return;
     if (S.btView) window.AEGIS.bounce?.leaveBacktestView(true);
@@ -147,7 +158,9 @@
     selectDensitySource(broker);
     const tf = S.chart.tf;
     S.chart.error = null;
+    S.chart.loading = true;
     S.chart.generation = -1;
+    showFeedWarning(null);
     clearChart();
     renderChartChrome();
     setLamp("busy", t("Loading…"));
@@ -155,6 +168,7 @@
       const data = await invoke("load_chart", { broker, timeframe: tf });
       if (request !== S.chart.request || broker !== S.chart.broker || tf !== S.chart.tf) return;
       S.chart.generation = data.generation;
+      S.chart.loading = false;
       S.bars = data.candles.slice();
       candles.setData(data.candles.map(({ volume, ...bar }) => bar));
       volumes.setData(data.candles.map(volBar));
@@ -163,11 +177,13 @@
       chart.timeScale().setVisibleLogicalRange({ from: data.candles.length - 160, to: data.candles.length + 6 });
       showLast(last);
       setLamp("ok", `${t("Live")} · ${S.infos[broker].name}`);
+      renderChartChrome();
       window.AEGIS.bounce?.onLiveChart();
     } catch (err) {
       if (request !== S.chart.request) return;
       if (String(err) === "superseded") return;
       S.chart.error = String(err);
+      S.chart.loading = false;
       setLamp("halt", String(err));
       log(`${S.infos[broker].name} chart: ${err}`, "bad");
       renderChartChrome();
@@ -180,7 +196,9 @@
     window.AEGIS.observer?.syncChartStatus({});
     selectDensitySource(null);
     S.chart.error = null;
+    S.chart.loading = false;
     S.chart.generation = -1;
+    showFeedWarning(null);
     await invoke("stop_chart");
     clearChart();
     setLamp("off", t("Offline"));
@@ -198,8 +216,13 @@
 
   // ---- custom select (same markup as Vespera) ---------------------------------
 
-  function closeMenus() {
-    document.querySelectorAll(".v-menu.open").forEach((m) => m.classList.remove("open"));
+  function closeMenus(restoreFocus = false) {
+    document.querySelectorAll(".v-menu.open").forEach((m) => {
+      const btn = m.previousElementSibling;
+      if (restoreFocus && m.contains(document.activeElement)) btn.focus();
+      m.classList.remove("open");
+      btn.setAttribute("aria-expanded", "false");
+    });
   }
 
   function fillOpt(node, opt) {
@@ -224,6 +247,10 @@
     btn.type = "button";
     btn.className = "v-select-btn";
     btn.disabled = disabled;
+    btn.id = `${id}-button`;
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
+    btn.setAttribute("aria-controls", `${id}-menu`);
     const face = document.createElement("span");
     face.className = "v-face";
     const current = options.find((o) => o.value === value) || options[0];
@@ -234,23 +261,52 @@
     btn.append(face, chev);
     const menu = document.createElement("div");
     menu.className = "v-menu";
+    menu.id = `${id}-menu`;
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-labelledby", btn.id);
     for (const opt of options) {
       const item = document.createElement("button");
       item.type = "button";
       item.className = `v-opt${opt.img ? " has-ico" : ""}${opt.value === value ? " on" : ""}`;
+      item.setAttribute("role", "menuitemradio");
+      item.setAttribute("aria-checked", String(opt.value === value));
+      item.tabIndex = -1;
       fillOpt(item, opt);
       item.onclick = (e) => {
         e.stopPropagation();
         closeMenus();
         if (opt.value !== value) onChange(opt.value);
+        document.getElementById(id)?.querySelector(".v-select-btn").focus();
       };
       menu.appendChild(item);
     }
+    const openMenu = () => {
+      closeMenus();
+      if (disabled) return;
+      menu.classList.add("open");
+      btn.setAttribute("aria-expanded", "true");
+      (menu.querySelector(".on") || menu.firstElementChild)?.focus();
+    };
     btn.onclick = (e) => {
       e.stopPropagation();
       const open = menu.classList.contains("open");
       closeMenus();
-      if (!open && !disabled) menu.classList.add("open");
+      if (!open) openMenu();
+    };
+    btn.onkeydown = (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        openMenu();
+      }
+    };
+    menu.onkeydown = (e) => {
+      const items = [...menu.children];
+      const index = items.indexOf(document.activeElement);
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) {
+        e.preventDefault();
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+      } else if (e.key === "Tab") closeMenus(true);
     };
     wrap.append(btn, menu);
     return wrap;
@@ -310,18 +366,21 @@
     $("btnBrokers").hidden = connected.length > 0;
     if (S.positionStop) requestAnimationFrame(S.positionStop);
 
-    const empty = (!b || S.chart.error) && !S.btView;
+    const empty = (!b || S.chart.error || S.chart.loading) && !S.btView;
     $("empty").hidden = !empty;
+    $("chartStatus").hidden = !!S.btView || !$("chartStatus").textContent;
     if (empty) {
       const busy = S.order.some((id) => S.busy[id]);
-      $("emptyTitle").textContent = t(S.chart.error ? "Chart unavailable" : busy ? "Connecting…" : "No broker connected");
+      $("emptyTitle").textContent = t(S.chart.error ? "Chart unavailable" : S.chart.loading ? "Loading…" : busy ? "Connecting…" : "No broker connected");
       $("emptyText").textContent = S.chart.error
         ? t("The chart could not load. Check your connection and try again.")
-        : busy
+        : S.chart.loading
+          ? t("Loading chart history…")
+          : busy
           ? t("Checking the saved brokers.")
           : t("AEGIS shows gold only from a broker you are connected to: Binance, Bybit or RoboForex.");
       $("emptyConnect").textContent = t(S.chart.error ? "Retry chart" : "Connect a broker");
-      $("emptyConnect").hidden = !S.chart.error && busy;
+      $("emptyConnect").hidden = !S.chart.error && (busy || S.chart.loading);
       $("emptyIcons").innerHTML = S.order.map((id) => `<img src="${esc(S.infos[id].icon)}" alt="">`).join("");
     }
   }
@@ -379,7 +438,7 @@
     await refreshSessions();
     S.settings = await invoke("settings_get");
     renderChartChrome();
-    if (S.panel === "brokers") renderBrokersPanel(id);
+    if (S.panel === "brokers") renderBrokersPanel(report?.connected ? id : undefined);
     if (id === "roboforex" && S.sessions.roboforex) {
       try {
         const account = await invoke("observer_account");
@@ -387,26 +446,34 @@
         window.AEGIS.observer?.syncChartStatus({ account });
       } catch { updateAccountDock(null); }
     }
+    // A successful reconnect replaces the session and stops its feed; reload the chart
+    // so it keeps updating instead of freezing on the old generation.
+    if (report?.connected && S.chart.broker === id && !S.btView) return loadChart(id);
     await ensureChart();
   }
 
   async function connectSaved(id) {
+    delete S.connectErrors[id];
     S.busy[id] = true;
     renderChartChrome();
     let report = null;
     try {
       report = await invoke("broker_connect_saved", { broker: id });
     } catch (err) {
+      S.connectErrors[id] = String(err);
       log(`${S.infos[id].name}: ${err}`, "bad");
     }
     await afterConnect(id, report);
   }
 
   async function connectForm(id) {
+    if (S.busy[id]) return;
     const card = document.querySelector(`.broker-card[data-broker="${id}"]`);
     const form = {};
     card.querySelectorAll("[data-key]").forEach((i) => (form[i.dataset.key] = i.value.trim()));
     const autoConnect = card.querySelector(".toggle").classList.contains("on");
+    delete S.connectErrors[id];
+    card.querySelector(".connect-error")?.remove();
     S.busy[id] = true;
     renderChartChrome();
     const button = card.querySelector(".act-connect");
@@ -416,6 +483,7 @@
     try {
       report = await invoke("broker_connect", { broker: id, form, autoConnect });
     } catch (err) {
+      S.connectErrors[id] = String(err);
       log(`${S.infos[id].name}: ${err}`, "bad");
     }
     await afterConnect(id, report);
@@ -423,6 +491,7 @@
 
   async function disconnect(id, forget) {
     S.settings = await invoke("broker_disconnect", { broker: id, forget });
+    delete S.connectErrors[id];
     if (forget) delete S.reports[id];
     log(`${S.infos[id].name} ${forget ? "disconnected, credentials removed" : "disconnected"}`);
     await refreshSessions();
@@ -434,15 +503,36 @@
 
   // ---- panels -------------------------------------------------------------------
 
+  let overlayOpener = null;
+
+  function rememberOverlayOpener() {
+    if (!overlayOpener) overlayOpener = document.activeElement;
+  }
+
+  function syncOverlayFocus() {
+    const open = !$("panel").hidden || !$("sheet").hidden;
+    document.querySelector(".app").inert = open;
+    $("sheet").inert = !$("panel").hidden;
+    $("btnMenu").setAttribute("aria-expanded", String(!$("sheet").hidden));
+    if (!open) {
+      if (overlayOpener) (overlayOpener.isConnected ? overlayOpener : $("btnMenu")).focus({ preventScroll: true });
+      overlayOpener = null;
+    }
+  }
+
   function openSheet(show) {
+    if (show) rememberOverlayOpener();
     $("sheet").hidden = !show;
     $("backdrop").hidden = !show && $("panel").hidden;
+    syncOverlayFocus();
+    if (show) $("sheet").querySelector("button").focus();
   }
 
   function closePanel() {
+    if ($("panel").hidden) return;
     $("panel").hidden = true;
     $("panel").classList.remove("wide", "strategy");
-    $("backdrop").hidden = true;
+    $("backdrop").hidden = $("sheet").hidden;
     $("panelBody").replaceChildren();
     $("panelBody").classList.remove("lai-panel-body");
     document.querySelectorAll(".strategy-chip").forEach((c) => c.classList.remove("active"));
@@ -450,10 +540,12 @@
     S.strategyFocus = null;
     document.body.classList.remove("panel-open");
     document.querySelectorAll(".rail-item").forEach((b) => b.classList.toggle("on", b.dataset.panel === "chart"));
+    syncOverlayFocus();
   }
 
   function openPanel(kind, focus) {
-    openSheet(false);
+    rememberOverlayOpener();
+    $("sheet").hidden = true;
     closeMenus();
     S.panel = kind;
     if (kind === "observer_strategy") S.strategyFocus = focus;
@@ -496,6 +588,8 @@
     } else if (kind === "diagnostics") {
       openPanel("theme", "diagnostics");
     }
+    syncOverlayFocus();
+    $("panelClose").focus();
   }
 
   const ICON = { ok: "\u2713", warn: "!", fail: "\u2715", skip: "\u2013" };
@@ -600,7 +694,7 @@
             ${connected ? `<button type="button" class="ghost act-disconnect">${esc(t("Disconnect"))}</button>` : ""}
             ${hasSaved ? `<button type="button" class="ghost danger act-forget">${esc(t("Forget"))}</button>` : ""}
           </div>
-          <div class="checks">${checksHtml(report, connected)}</div>
+          <div class="checks">${S.connectErrors[id] ? `<p class="connect-error chk chk-fail" role="alert">${esc(S.connectErrors[id])}</p>` : ""}${checksHtml(report, connected)}</div>
         </div>
       </section>`;
   }
@@ -644,18 +738,50 @@
     ["appearance", "Appearance"],
     ["trading", "AI trading"],
     ["models", "Models"],
+    ["screener", "Screener"],
     ["diagnostics", "Diagnostics"],
   ];
 
   function settingsTabLabel(id, fallback) {
-    const ru = { appearance: "Внешний вид", trading: "AI-торговля", models: "Модели", diagnostics: "Диагностика" };
-    const kk = { appearance: "Сыртқы түрі", trading: "ЖИ сауда", models: "Модельдер", diagnostics: "Диагностика" };
+    const ru = { appearance: "Внешний вид", trading: "AI-торговля", models: "Модели", screener: "Скринер", diagnostics: "Диагностика" };
+    const kk = { appearance: "Сыртқы түрі", trading: "ЖИ сауда", models: "Модельдер", screener: "Скринер", diagnostics: "Диагностика" };
     const lang = window.I18N.lang;
     return lang === "ru" ? ru[id] : lang === "kk" ? kk[id] : fallback;
   }
 
+  function renderScreenerSettings() {
+    const view = $("settingsContent");
+    if (!view) return;
+    window.DensitySettingsUI.render(view, {
+      settings: S.densitySettings,
+      lang: window.I18N.lang,
+      preview: !tauri,
+      loading: !!tauri && S.densityLoading && !S.densityLoaded,
+      loadError: S.densityLoadError,
+      invoke: tauri ? invoke : null,
+      onSaved: (settings) => { S.densitySettings = settings; },
+      onRetry: () => {
+        S.densityLoadError = "";
+        renderScreenerSettings();
+      },
+    });
+    if (!tauri || S.densityLoaded || S.densityLoading || S.densityLoadError) return;
+    S.densityLoading = true;
+    renderScreenerSettings();
+    invoke("density_settings_get").then((settings) => {
+      S.densitySettings = window.DensitySettingsUI.merge(settings);
+      S.densityLoaded = true;
+    }).catch((error) => {
+      S.densityLoadError = String(error);
+    }).finally(() => {
+      S.densityLoading = false;
+      if (S.panel === "theme" && S.settingsTab === "screener") renderThemePanel();
+    });
+  }
+
   function renderThemePanel() {
-    const current = S.settings.theme;
+    const settings = S.settings || {};
+    const current = settings.theme || document.documentElement.dataset.theme || THEMES[0][0];
     const lang = window.I18N.lang;
     if (!SETTINGS_TABS.some(([id]) => id === S.settingsTab)) S.settingsTab = "appearance";
     $("panelBody").innerHTML = `<nav class="settings-tabs" aria-label="${esc(t("Settings"))}">${SETTINGS_TABS.map(
@@ -667,6 +793,8 @@
       window.AEGIS.observer?.renderSettings(content.querySelector("[data-ai-settings]"));
     } else if (S.settingsTab === "models") {
       window.AEGIS.diag?.renderModels(content);
+    } else if (S.settingsTab === "screener") {
+      renderScreenerSettings();
     } else if (S.settingsTab === "diagnostics") {
       window.AEGIS.diag?.render(content);
     } else {
@@ -676,7 +804,7 @@
       <div class="field"><label>${esc(t("Theme"))}</label></div><div class="theme-grid" id="themeGrid">${THEMES.map(
       ([id, name]) => `<button type="button" class="theme-card${id === current ? " on" : ""}" data-theme="${id}">
         <span class="theme-swatch" data-swatch="${id}"><i></i><i></i><i></i></span><span class="theme-name">${esc(t(name))}</span></button>`,
-    ).join("")}</div><p class="hint">AEGIS v${esc(S.version)} · ${esc(t("settings are stored on this computer."))}</p>`;
+    ).join("")}</div><p class="hint">AEGIS v${esc(S.version || "preview")} · ${esc(t("settings are stored on this computer."))}</p>`;
     }
     $("panelBody").querySelectorAll("[data-settings-tab]").forEach((button) => {
       button.onclick = () => {
@@ -689,14 +817,13 @@
       b.onclick = async () => {
         S.settings.theme = b.dataset.theme;
         applyTheme(b.dataset.theme);
-        $("themeGrid").querySelectorAll(".theme-card").forEach((x) => x.classList.toggle("on", x === b));
-        await invoke("set_theme", { theme: b.dataset.theme });
+        content.querySelectorAll(".theme-card").forEach((x) => x.classList.toggle("on", x === b));
+        if (tauri) await invoke("set_theme", { theme: b.dataset.theme });
       };
     });
     content.querySelectorAll("[data-lang]").forEach((b) => {
       b.onclick = async () => {
-        await setLang(b.dataset.lang, true);
-        renderThemePanel();
+        await setLang(b.dataset.lang, !!tauri);
       };
     });
   }
@@ -712,9 +839,9 @@
     S.settings.lang = window.I18N.lang;
     $("btnDensities").textContent = densityButtonLabel();
     $("btnDensities").title = window.I18N.lang === "ru" ? "Скринер плотностей" : window.I18N.lang === "kk" ? "Тығыздықтар скринері" : "Density screener";
-    if (persist) await invoke("set_lang", { lang: window.I18N.lang });
+    if (persist && tauri) await invoke("set_lang", { lang: window.I18N.lang });
     renderStrategies(S.strategies || []);
-    renderChartChrome();
+    if (tauri) renderChartChrome();
     if (S.panel === "brokers") renderBrokersPanel();
     if (S.panel === "bounce" && window.AEGIS.bounce) window.AEGIS.bounce.render($("panelBody"));
     if (S.panel === "theme") renderThemePanel();
@@ -749,9 +876,18 @@
       }
     });
     tauri.event.listen("feed_status", ({ payload }) => {
-      if (payload.generation !== S.chart.generation) return;
+      if (payload.generation !== S.chart.generation || S.btView) return;
       setLamp(payload.ok ? "ok" : "halt", payload.message);
+      showFeedWarning(payload.ok ? null : payload.message);
       if (!payload.ok) log(`Feed: ${payload.message}`, "bad");
+    });
+    tauri.event.listen("density_settings", ({ payload }) => {
+      S.densitySettings = window.DensitySettingsUI.merge(payload);
+      S.densityLoaded = true;
+      S.densityLoadError = "";
+      if (S.panel === "theme" && S.settingsTab === "screener" && !S.densityLoading && !window.DensitySettingsUI.saving) {
+        renderThemePanel();
+      }
     });
   }
 
@@ -823,6 +959,8 @@
     if (!tauri) {
       const lang = window.I18N.detect();
       window.I18N.set(lang);
+      S.settings = { theme: document.documentElement.dataset.theme, lang, density: window.DensitySettingsUI.defaults, brokers: {} };
+      S.densitySettings = window.DensitySettingsUI.defaults;
       $("btnDensities").textContent = densityButtonLabel();
       $("btnDensities").title = lang === "ru" ? "Скринер плотностей" : lang === "kk" ? "Тығыздықтар скринері" : "Density screener";
       $("browserNotice").hidden = false;
@@ -842,6 +980,20 @@
           : "This preview is not connected to a broker and receives no market data.";
       $("statBrokers").textContent = "—";
       setLamp("halt", $("browserNotice").textContent);
+      $("btnMenu").disabled = false;
+      $("btnMenu").onclick = () => openSheet($("sheet").hidden);
+      $("sheetClose").onclick = () => openSheet(false);
+      $("panelClose").onclick = closePanel;
+      $("backdrop").onclick = () => { openSheet(false); closePanel(); };
+      $("sheet").querySelector('[data-open="brokers"]').disabled = true;
+      $("sheet").querySelector('[data-open="theme"]').onclick = () => openPanel("theme");
+      document.querySelectorAll(".rail-item").forEach((button) => {
+        button.disabled = button.dataset.panel === "brokers";
+        button.onclick = () => button.dataset.panel === "theme" ? openPanel("theme") : closePanel();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") { closePanel(); openSheet(false); }
+      });
       return;
     }
     window.addEventListener("error", (e) => log(`UI error: ${e.message}`, "bad"));
@@ -853,6 +1005,7 @@
     S.infos = Object.fromEntries(b.brokers.map((x) => [x.id, x]));
     S.timeframes = b.timeframes;
     S.settings = b.settings;
+    S.densitySettings = b.settings.density;
     S.sessions = Object.fromEntries(b.sessions.map((s) => [s.broker, s]));
     S.chart.tf = b.settings.timeframe || "15m";
     S.chart.wanted = b.settings.chart_broker;
@@ -863,12 +1016,24 @@
     renderStrategies(b.strategies);
     listenFeed();
 
-    document.addEventListener("click", closeMenus);
+    document.addEventListener("click", () => closeMenus(true));
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        closeMenus();
+        e.preventDefault();
+        if (document.querySelector(".v-menu.open")) return closeMenus(true);
         closePanel();
         openSheet(false);
+      } else if (e.key === "Tab") {
+        const overlay = !$("panel").hidden ? $("panel") : !$("sheet").hidden ? $("sheet") : null;
+        if (!overlay) return;
+        const targets = [...overlay.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')].filter(
+          (node) => !node.disabled && node.tabIndex >= 0 && node.getClientRects().length,
+        );
+        const edge = e.shiftKey ? targets[0] : targets[targets.length - 1];
+        if (document.activeElement === edge || !overlay.contains(document.activeElement)) {
+          e.preventDefault();
+          (e.shiftKey ? targets[targets.length - 1] : targets[0])?.focus();
+        }
       }
     });
     $("btnMenu").onclick = () => openSheet($("sheet").hidden);

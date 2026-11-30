@@ -8,8 +8,8 @@
 //! policy (no redirects, no proxy for a local model, bounded responses) as the single-shot path.
 
 use crate::ai::{
-    chat_payload, current_risk_total, market_context, position_notional_total, post_chat, AiSettings, Decision,
-    PaperState, Snapshot,
+    chat_payload, current_risk_total, market_context, position_notional_total, post_chat, strategy_prompt, AiSettings,
+    Decision, PaperState, Snapshot,
 };
 use serde::Deserialize;
 
@@ -28,6 +28,10 @@ const MAX_STOP_DISTANCE_PCT: f64 = 5.0;
 
 /// Two scouts describing "the same setup" may differ in the exact stop by this fraction.
 const STOP_AGREEMENT_TOLERANCE: f64 = 0.0005;
+
+/// How far the execution quote may move from the analysed quote before the caller discards the
+/// decision as stale. The swarm sizes its entry so it stays legal anywhere inside this band.
+pub const MAX_QUOTE_DRIFT: f64 = 0.0005;
 
 const LABELS: [&str; 3] = ["A", "B", "C"];
 
@@ -167,7 +171,7 @@ pub async fn request_swarm_decision(
 
     let mut spend = Costs::default();
     let mut failed = 0usize;
-    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut proposals: Vec<Candidate> = Vec::new();
 
     let round = Round {
         settings: settings.clone(),
@@ -181,17 +185,22 @@ pub async fn request_swarm_decision(
         let round = round.clone();
         handles.spawn(async move { scout_once(&round, lens.name, lens.brief).await });
     }
+    spend.dispatch(scouts);
     while let Some(outcome) = handles.join_next().await {
         match outcome {
-            Ok(Ok((report, cost))) => {
+            Ok((reply, cost)) => {
+                // A reply that fails to parse was still delivered and may still be billed.
                 spend.add(cost);
-                if let Some(candidate) = candidate_from(&report, snapshot) {
-                    merge_candidate(&mut candidates, candidate);
+                match reply {
+                    Ok(report) => proposals.extend(candidate_from(&report, snapshot)),
+                    Err(_) => failed += 1,
                 }
             }
-            _ => failed += 1,
+            Err(_) => failed += 1,
         }
     }
+    // Group only after every scout has answered, so support never depends on reply timing.
+    let mut candidates = group_candidates(proposals);
 
     let quorum = settings.swarm_quorum.clamp(1, scouts);
     apply_quorum(&mut candidates, quorum);
@@ -210,14 +219,16 @@ pub async fn request_swarm_decision(
         let board = board.clone();
         panel.spawn(async move { vote_once(&round, lens.name, lens.brief, &board).await });
     }
+    spend.dispatch(voters);
 
     let mut counts = vec![0usize; candidates.len()];
     let mut confidence = vec![0.0f64; candidates.len()];
     let mut voters_run = 0usize;
     while let Some(outcome) = panel.join_next().await {
-        if let Ok(Ok((report, cost))) = outcome {
+        let Ok((reply, cost)) = outcome else { continue };
+        spend.add(cost);
+        if let Ok(report) = reply {
             voters_run += 1;
-            spend.add(cost);
             if let Some(index) = vote_index(&report.vote, candidates.len()) {
                 counts[index] += 1;
                 confidence[index] += if report.confidence.is_finite() {
@@ -318,22 +329,30 @@ pub async fn request_swarm_decision(
     })
 }
 
+/// What a round spent. The total is only known when every dispatched request reported its cost:
+/// a request that failed, timed out or omitted usage may still be billed, so a partial sum must
+/// not replace the caller's reservation.
 #[derive(Default)]
 struct Costs {
     sum: f64,
-    seen: bool,
+    dispatched: usize,
+    known: usize,
 }
 
 impl Costs {
+    fn dispatch(&mut self, requests: usize) {
+        self.dispatched += requests;
+    }
+
     fn add(&mut self, cost: Option<f64>) {
         if let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0) {
             self.sum += cost;
-            self.seen = true;
+            self.known += 1;
         }
     }
 
     fn total(&self) -> Option<f64> {
-        self.seen.then_some(self.sum)
+        (self.dispatched > 0 && self.known >= self.dispatched).then_some(self.sum)
     }
 }
 
@@ -367,8 +386,15 @@ fn stand_down(
     }
 }
 
-async fn scout_once(round: &Round, name: &str, brief: &str) -> Result<(ScoutReport, Option<f64>), String> {
-    let system = scout_prompt(name, brief, round.cloud);
+/// The outer error means nothing usable came back; the cost travels with a parse failure because
+/// the provider may have billed a reply the swarm could not read.
+type Reply<T> = (Result<T, String>, Option<f64>);
+
+async fn scout_once(round: &Round, name: &str, brief: &str) -> Reply<ScoutReport> {
+    let system = match scout_prompt(name, brief, &round.settings, round.cloud) {
+        Ok(system) => system,
+        Err(e) => return (Err(e), Some(0.0)),
+    };
     let mut user = market_context(&round.settings, &round.snapshot, &round.state);
     user["swarm"] = serde_json::json!({
         "role": "scout",
@@ -381,20 +407,22 @@ async fn scout_once(round: &Round, name: &str, brief: &str) -> Result<(ScoutRepo
     } else {
         &round.settings.local_model
     };
-    let body = chat_payload(model, &system, user, !round.cloud)?;
+    let body = match chat_payload(model, &system, user, !round.cloud) {
+        Ok(body) => body,
+        Err(e) => return (Err(e), Some(0.0)),
+    };
     let key = round.api_key.as_deref();
-    let (text, cost) = post_chat(&round.settings, body, key, round.cloud).await?;
-    let report: ScoutReport = parse_json(&text)?;
-    Ok((report, cost))
+    match post_chat(&round.settings, body, key, round.cloud).await {
+        Ok((text, cost)) => (parse_json(&text), cost),
+        Err(e) => (Err(e), None),
+    }
 }
 
-async fn vote_once(
-    round: &Round,
-    name: &str,
-    mandate: &str,
-    board: &serde_json::Value,
-) -> Result<(VoteReport, Option<f64>), String> {
-    let system = voter_prompt(name, mandate, round.cloud);
+async fn vote_once(round: &Round, name: &str, mandate: &str, board: &serde_json::Value) -> Reply<VoteReport> {
+    let system = match voter_prompt(name, mandate, &round.settings, round.cloud) {
+        Ok(system) => system,
+        Err(e) => return (Err(e), Some(0.0)),
+    };
     let mut user = market_context(&round.settings, &round.snapshot, &round.state);
     user["swarm"] = serde_json::json!({
         "role": "voter",
@@ -407,40 +435,60 @@ async fn vote_once(
     } else {
         &round.settings.local_model
     };
-    let body = chat_payload(model, &system, user, !round.cloud)?;
+    let body = match chat_payload(model, &system, user, !round.cloud) {
+        Ok(body) => body,
+        Err(e) => return (Err(e), Some(0.0)),
+    };
     let key = round.api_key.as_deref();
-    let (text, cost) = post_chat(&round.settings, body, key, round.cloud).await?;
-    let report: VoteReport = parse_json(&text)?;
-    Ok((report, cost))
+    match post_chat(&round.settings, body, key, round.cloud).await {
+        Ok((text, cost)) => (parse_json(&text), cost),
+        Err(e) => (Err(e), None),
+    }
 }
 
-fn scout_prompt(name: &str, brief: &str, cloud: bool) -> String {
-    format!(
+/// The desk's configured strategy and the user's own instructions, shared by scouts and voters so
+/// enabling the swarm never drops the constraints the single-request path follows.
+fn desk_rules(settings: &AiSettings) -> Result<String, String> {
+    let strategy = strategy_prompt(&settings.strategy)?;
+    let custom = settings.preprompt.trim();
+    Ok(if custom.is_empty() {
+        format!("Desk strategy (every setup must satisfy it): {strategy}\n")
+    } else {
+        format!("Desk strategy (every setup must satisfy it): {strategy}\nDesk instructions from the user (they override your lens): {custom}\n")
+    })
+}
+
+fn scout_prompt(name: &str, brief: &str, settings: &AiSettings, cloud: bool) -> Result<String, String> {
+    let rules = desk_rules(settings)?;
+    Ok(format!(
         "{}You are the \"{}\" scout on a paper-trading desk. PAPER TRADING ONLY: you suggest setups, you never claim to place orders.\n\
-         Your lens: {}\n\
+         {}Your lens: {}\n\
          Available market data is limited to bid/ask and OHLCV candles. There is no order-book depth, no order flow, no news and no indicator series beyond what you can compute from those candles, so do not invent data or cite indicators you cannot derive.\n\
          Answer with exactly one JSON object and nothing else, with no extra keys:\n\
          {{\"setup\":\"long\" or \"short\" or \"none\",\"confidence\":number 0-100,\"stop\":number,\"target\":number,\"thesis\":string up to 240 characters}}\n\
          \"stop\" is the absolute price at which the idea is invalidated: strictly below entry for long, strictly above it for short, at least 0.01% and at most 5% away from entry. \"target\" is the price you expect price to reach.\n\
-         Return setup \"none\" with confidence 0 when your lens does not support a trade. Never force a setup to be helpful.",
+         Return setup \"none\" with confidence 0 when your lens or the desk strategy does not support a trade. Never force a setup to be helpful.",
         if cloud { "" } else { "/no_think\n" },
         name,
+        rules,
         brief
-    )
+    ))
 }
 
-fn voter_prompt(name: &str, mandate: &str, cloud: bool) -> String {
-    format!(
+fn voter_prompt(name: &str, mandate: &str, settings: &AiSettings, cloud: bool) -> Result<String, String> {
+    let rules = desk_rules(settings)?;
+    Ok(format!(
         "{}You are the \"{}\" voter on a paper-trading desk reviewing setups proposed by other scouts. PAPER TRADING ONLY: you never claim to place orders.\n\
-         Your standard: {}\n\
+         {}Your standard: {}\n\
          The candidates were produced from bid/ask and OHLCV candles only. There is no order-book depth, no order flow and no news, so do not assume information that is not in the data.\n\
          Answer with exactly one JSON object and nothing else, with no extra keys:\n\
          {{\"vote\":\"A\" or \"B\" or \"C\" or \"reject\",\"confidence\":number 0-100,\"reason\":string up to 240 characters}}\n\
-         Vote for the single label of the candidate that best clears your standard. Vote \"reject\" when no candidate does. Do not vote for a label that is not on the board.",
+         Vote for the single label of the candidate that best clears your standard and the desk strategy. Vote \"reject\" when no candidate does. Do not vote for a label that is not on the board.",
         if cloud { "" } else { "/no_think\n" },
         name,
+        rules,
         mandate
-    )
+    ))
 }
 
 fn candidate_board(candidates: &[Candidate]) -> serde_json::Value {
@@ -502,25 +550,65 @@ fn candidate_from(report: &ScoutReport, snapshot: &Snapshot) -> Option<Candidate
     })
 }
 
-fn merge_candidate(candidates: &mut Vec<Candidate>, incoming: Candidate) {
-    for existing in candidates.iter_mut() {
-        if existing.side == incoming.side
-            && (existing.stop - incoming.stop).abs() <= existing.stop * STOP_AGREEMENT_TOLERANCE
-        {
-            existing.support += 1;
-            if incoming.confidence > existing.confidence {
-                existing.confidence = incoming.confidence;
-                existing.thesis = incoming.thesis;
+fn agrees(anchor: &Candidate, other: &Candidate) -> bool {
+    anchor.side == other.side && (anchor.stop - other.stop).abs() <= anchor.stop * STOP_AGREEMENT_TOLERANCE
+}
+
+/// A fixed order for proposals that does not depend on which scout answered first.
+fn proposal_order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    a.side
+        .cmp(b.side)
+        .then(a.stop.total_cmp(&b.stop))
+        .then(b.confidence.total_cmp(&a.confidence))
+        .then(a.thesis.cmp(&b.thesis))
+}
+
+/// Group every scout proposal into candidates. The anchor of each group is the proposal that the
+/// most other proposals agree with (ties: higher confidence, then lower stop), so the same set of
+/// replies always yields the same candidates and support, whatever order they arrived in. The
+/// stored stop is the anchor's; the thesis and confidence come from the most confident member.
+fn group_candidates(mut pool: Vec<Candidate>) -> Vec<Candidate> {
+    pool.sort_by(proposal_order);
+    let mut grouped = Vec::new();
+    while !pool.is_empty() {
+        let mut best = 0usize;
+        let mut best_support = 0usize;
+        for (index, anchor) in pool.iter().enumerate() {
+            let support = pool.iter().filter(|other| agrees(anchor, other)).count();
+            let better = support > best_support
+                || (support == best_support && pool[best].confidence.total_cmp(&anchor.confidence).is_lt());
+            if better {
+                best = index;
+                best_support = support;
             }
-            return;
         }
+        let anchor = pool[best].clone();
+        let (members, rest): (Vec<_>, Vec<_>) = pool.into_iter().partition(|other| agrees(&anchor, other));
+        pool = rest;
+        let lead = members
+            .iter()
+            .min_by(|a, b| b.confidence.total_cmp(&a.confidence).then(proposal_order(a, b)))
+            .cloned()
+            .unwrap_or_else(|| anchor.clone());
+        grouped.push(Candidate {
+            side: anchor.side,
+            stop: anchor.stop,
+            support: members.len(),
+            confidence: lead.confidence,
+            thesis: lead.thesis,
+        });
     }
-    candidates.push(incoming);
+    grouped
 }
 
 fn apply_quorum(candidates: &mut Vec<Candidate>, quorum: usize) {
     candidates.retain(|candidate| candidate.support >= quorum);
-    candidates.sort_by(|a, b| b.support.cmp(&a.support).then(b.confidence.total_cmp(&a.confidence)));
+    candidates.sort_by(|a, b| {
+        b.support
+            .cmp(&a.support)
+            .then(b.confidence.total_cmp(&a.confidence))
+            .then(proposal_order(a, b))
+    });
 }
 
 fn vote_index(vote: &str, candidates: usize) -> Option<usize> {
@@ -563,8 +651,36 @@ fn size_quantity(settings: &AiSettings, snapshot: &Snapshot, state: &PaperState,
     if !risk_budget.is_finite() || !leverage_room.is_finite() || risk_budget <= 0.0 || leverage_room <= 0.0 {
         return None;
     }
-    let quantity = (risk_budget / per_unit).min(leverage_room / entry);
+    // Size for the worst entry the caller still accepts (the quote may drift by MAX_QUOTE_DRIFT
+    // before execution), so a winning entry is not rejected for a one-tick move.
+    let drift = entry * MAX_QUOTE_DRIFT;
+    let quantity = (risk_budget / (per_unit + drift)).min(leverage_room / (entry + drift));
     (quantity.is_finite() && quantity > 0.0).then_some(quantity)
+}
+
+/// Re-check a swarm entry against the execution quote and the current paper state, shrinking it
+/// when the quote or the open risk moved since the analysis. Other decisions pass through.
+pub fn fit_to_quote(decision: Decision, settings: &AiSettings, execution: &Snapshot, state: &PaperState) -> Decision {
+    match decision {
+        Decision::Open {
+            snapshot_id,
+            side,
+            quantity,
+            stop,
+            reason,
+        } => {
+            let fitted =
+                size_quantity(settings, execution, state, &side, stop).map_or(quantity, |room| room.min(quantity));
+            Decision::Open {
+                snapshot_id,
+                side,
+                quantity: fitted,
+                stop,
+                reason,
+            }
+        }
+        other => other,
+    }
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
@@ -649,11 +765,11 @@ mod tests {
     #[test]
     fn scouts_describing_the_same_setup_merge_and_record_support() {
         let snap = snapshot(100.5, 100.0);
-        let mut candidates = Vec::new();
-        for (confidence, stop) in [(60.0, 99.0), (75.0, 99.01), (55.0, 99.0)] {
-            let candidate = candidate_from(&scout("long", confidence, Some(stop)), &snap).unwrap();
-            merge_candidate(&mut candidates, candidate);
-        }
+        let pool = [(60.0, 99.0), (75.0, 99.01), (55.0, 99.0)]
+            .into_iter()
+            .map(|(confidence, stop)| candidate_from(&scout("long", confidence, Some(stop)), &snap).unwrap())
+            .collect();
+        let candidates = group_candidates(pool);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].support, 3);
         assert_eq!(candidates[0].confidence, 75.0);
@@ -662,34 +778,21 @@ mod tests {
     #[test]
     fn opposite_sides_stay_separate_candidates() {
         let snap = snapshot(100.5, 100.0);
-        let mut candidates = Vec::new();
-        merge_candidate(
-            &mut candidates,
+        let candidates = group_candidates(vec![
             candidate_from(&scout("long", 70.0, Some(99.0)), &snap).unwrap(),
-        );
-        merge_candidate(
-            &mut candidates,
             candidate_from(&scout("short", 70.0, Some(101.0)), &snap).unwrap(),
-        );
+        ]);
         assert_eq!(candidates.len(), 2);
     }
 
     #[test]
     fn quorum_drops_the_lonely_scout() {
         let snap = snapshot(100.5, 100.0);
-        let mut candidates = Vec::new();
-        merge_candidate(
-            &mut candidates,
+        let mut candidates = group_candidates(vec![
             candidate_from(&scout("long", 70.0, Some(99.0)), &snap).unwrap(),
-        );
-        merge_candidate(
-            &mut candidates,
             candidate_from(&scout("short", 70.0, Some(101.0)), &snap).unwrap(),
-        );
-        merge_candidate(
-            &mut candidates,
             candidate_from(&scout("short", 65.0, Some(101.0)), &snap).unwrap(),
-        );
+        ]);
         apply_quorum(&mut candidates, 2);
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].side, "short");
@@ -719,18 +822,29 @@ mod tests {
         let mut state = PaperState::default();
         state.equity = 10_000.0;
         let snap = snapshot(100.5, 100.0);
-        // A $2 stop against a $100 risk budget is 50 units, well inside the leverage room.
+        let drift = 100.5 * MAX_QUOTE_DRIFT;
+        // A $2 stop against a $100 risk budget is just under 50 units: the size leaves room for
+        // the quote drift the caller still accepts.
         let quantity = size_quantity(&settings, &snap, &state, "long", 98.5).unwrap();
-        assert!((quantity - 50.0).abs() < 1e-6, "quantity was {quantity}");
+        assert!(
+            (quantity - 100.0 / (2.0 + drift)).abs() < 1e-6,
+            "quantity was {quantity}"
+        );
 
         // A $24.50 stop wants only 4 units from the risk budget, so the risk side still binds.
         let quantity = size_quantity(&settings, &snap, &state, "long", 76.0).unwrap();
-        assert!((quantity - 100.0 / 24.5).abs() < 1e-6, "quantity was {quantity}");
+        assert!(
+            (quantity - 100.0 / (24.5 + drift)).abs() < 1e-6,
+            "quantity was {quantity}"
+        );
 
         // With the whole equity allowed as risk, the leverage room becomes the binding limit.
         settings.max_risk_pct = 100.0;
         let quantity = size_quantity(&settings, &snap, &state, "long", 76.0).unwrap();
-        assert!((quantity - 10_000.0 / 100.5).abs() < 1e-6, "quantity was {quantity}");
+        assert!(
+            (quantity - 10_000.0 / (100.5 + drift)).abs() < 1e-6,
+            "quantity was {quantity}"
+        );
     }
 
     #[test]
@@ -765,14 +879,97 @@ mod tests {
     }
 
     #[test]
-    fn costs_are_summed_only_when_a_provider_reported_them() {
+    fn costs_are_known_only_when_every_request_reported_one() {
         let mut costs = Costs::default();
         assert_eq!(costs.total(), None);
+        costs.dispatch(3);
+        costs.add(Some(0.25));
+        costs.add(Some(0.5));
+        // One request failed or omitted usage: its charge is unknown, so the round total is too
+        // and the caller keeps the whole reservation.
         costs.add(None);
         assert_eq!(costs.total(), None);
+        let mut costs = Costs::default();
+        costs.dispatch(3);
         costs.add(Some(0.25));
         costs.add(Some(0.5));
         costs.add(Some(f64::NAN));
+        assert_eq!(costs.total(), None);
+        let mut costs = Costs::default();
+        costs.dispatch(2);
+        costs.add(Some(0.25));
+        costs.add(Some(0.5));
         assert_eq!(costs.total(), Some(0.75));
+    }
+
+    #[test]
+    fn support_does_not_depend_on_reply_order() {
+        let snap = snapshot(100.5, 100.0);
+        let stops = [99.30, 99.34, 99.38];
+        let orders = [[0, 1, 2], [1, 0, 2], [2, 1, 0], [0, 2, 1], [1, 2, 0], [2, 0, 1]];
+        let mut seen = Vec::new();
+        for order in orders {
+            let pool = order
+                .iter()
+                .map(|&i| candidate_from(&scout("long", 70.0, Some(stops[i])), &snap).unwrap())
+                .collect();
+            let mut candidates = group_candidates(pool);
+            apply_quorum(&mut candidates, 1);
+            seen.push(
+                candidates
+                    .iter()
+                    .map(|c| (c.stop.to_bits(), c.support))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+        // The middle stop agrees with both neighbours, so it anchors a group of three.
+        assert_eq!(seen[0][0], (99.34f64.to_bits(), 3));
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_small_quote_move_does_not_reject_the_sized_entry() {
+        let mut settings = AiSettings::default();
+        settings.max_risk_pct = 1.0;
+        let mut state = PaperState::default();
+        state.equity = 10_000.0;
+        let analysed = snapshot(100.0, 99.9);
+        let quantity = size_quantity(&settings, &analysed, &state, "long", 98.0).unwrap();
+        // The quote moves up by the full drift the caller accepts.
+        let ask = 100.0 * (1.0 + MAX_QUOTE_DRIFT);
+        let risk = quantity * (ask - 98.0);
+        assert!(risk <= 100.0 + 1e-9, "risk {risk} exceeds the $100 budget");
+        // fit_to_quote never grows an entry and shrinks it when the room shrank.
+        let decision = Decision::Open {
+            snapshot_id: 7,
+            side: "long".into(),
+            quantity,
+            stop: 98.0,
+            reason: "test".into(),
+        };
+        let execution = snapshot(ask, 99.9);
+        let Decision::Open { quantity: fitted, .. } = fit_to_quote(decision, &settings, &execution, &state) else {
+            panic!("decision kind changed");
+        };
+        assert!(fitted <= quantity && fitted * (ask - 98.0) <= 100.0 + 1e-9);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn swarm_prompts_carry_the_desk_strategy_and_instructions() {
+        let mut settings = AiSettings::default();
+        settings.strategy = "breakout".into();
+        settings.preprompt = "Only trade the London session.".into();
+        let strategy = strategy_prompt("breakout").unwrap();
+        for prompt in [
+            scout_prompt("trend", "brief", &settings, true).unwrap(),
+            voter_prompt("skeptic", "mandate", &settings, false).unwrap(),
+        ] {
+            assert!(prompt.contains(strategy), "{prompt}");
+            assert!(prompt.contains("Only trade the London session."), "{prompt}");
+        }
+        settings.strategy = "unknown".into();
+        assert!(scout_prompt("trend", "brief", &settings, true).is_err());
     }
 }

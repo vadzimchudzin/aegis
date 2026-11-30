@@ -1832,6 +1832,20 @@ details.adv[open] > summary {
 }
 .chart-legend .px.up { color: var(--pos); }
 .chart-legend .px.down { color: var(--neg); }
+.chart-status {
+  position: absolute;
+  top: 42px;
+  left: 14px;
+  z-index: 3;
+  max-width: calc(100% - 28px);
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--warn);
+  font-size: 12px;
+}
+.chart-status[hidden] { display: none; }
 .chart-empty {
   position: absolute;
   inset: 0;
@@ -1911,6 +1925,12 @@ details.adv[open] > summary {
   flex-wrap: wrap;
   align-items: center;
   margin-bottom: 10px;
+}
+.bt-controls {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
 }
 .ghost.sm {
   padding: 6px 12px;

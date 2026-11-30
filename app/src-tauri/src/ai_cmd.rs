@@ -47,10 +47,10 @@ fn month_id(seconds: u64) -> u64 {
 }
 
 impl Costs {
-    fn refund_unsent(&mut self, day: u64, month: u64, amount: f64) {
+    fn refund_unsent(&mut self, day: u64, month: u64, amount: f64, requests: u32) {
         if self.day == day {
             self.day_spent = (self.day_spent - amount).max(0.0);
-            self.requests_today = self.requests_today.saturating_sub(1);
+            self.requests_today = self.requests_today.saturating_sub(requests);
         }
         if self.month == month {
             self.month_spent = (self.month_spent - amount).max(0.0);
@@ -69,19 +69,22 @@ impl Costs {
             self.month_spent = 0.0;
         }
     }
-    fn reserve(&mut self, amount: f64, settings: &AiSettings) -> Result<(), String> {
+    /// Reserve budget and request slots for one round. A swarm round sends several requests, and
+    /// each of them counts against `max_cloud_requests_per_day`.
+    fn reserve(&mut self, amount: f64, requests: u32, settings: &AiSettings) -> Result<(), String> {
         self.reset_periods();
         if !amount.is_finite()
             || amount < 0.0
+            || requests == 0
             || self.day_spent + amount > settings.api_daily_budget_usd
             || self.month_spent + amount > settings.api_monthly_budget_usd
-            || self.requests_today >= settings.max_cloud_requests_per_day
+            || self.requests_today.saturating_add(requests) > settings.max_cloud_requests_per_day
         {
             return Err("Лимит расходов или числа запросов OpenRouter исчерпан".into());
         }
         self.day_spent += amount;
         self.month_spent += amount;
-        self.requests_today += 1;
+        self.requests_today += requests;
         Ok(())
     }
 }
@@ -439,13 +442,14 @@ async fn step_inner(state: &AppState, broker: BrokerId, cloud_only: bool, epoch:
         let key = state.settings.lock().await.ai_key().ok_or("Введите ключ OpenRouter")?;
         // A swarm round spends one request per scout and per voter, so the reservation covers the
         // whole round instead of a single call.
-        let reserve = cloud_reserve(&s).await? * round_requests(&s) as f64;
+        let requests = round_requests(&s) as u32;
+        let reserve = cloud_reserve(&s).await? * f64::from(requests);
         let (reserve_day, reserve_month) = {
             let mut r = state.ai.inner.lock().await;
             if state.ai.epoch.load(Ordering::SeqCst) != epoch {
                 return Err("Cloud-запрос отменён до отправки; бюджет не списан".into());
             }
-            r.costs.reserve(reserve, &s)?;
+            r.costs.reserve(reserve, requests, &s)?;
             state.ai.save(&r)?;
             (r.costs.day, r.costs.month)
         };
@@ -453,7 +457,7 @@ async fn step_inner(state: &AppState, broker: BrokerId, cloud_only: bool, epoch:
         let result = cancelable_request(state, epoch, &s, &snap, &paper, Some(&key), true).await;
         if result.as_ref().is_err_and(|e| e == CANCELLED_BEFORE_SEND) {
             let mut r = state.ai.inner.lock().await;
-            r.costs.refund_unsent(reserve_day, reserve_month, reserve);
+            r.costs.refund_unsent(reserve_day, reserve_month, reserve, requests);
             state.ai.save(&r)?;
         }
         let (decision, cost) = result?;
@@ -476,8 +480,8 @@ async fn step_inner(state: &AppState, broker: BrokerId, cloud_only: bool, epoch:
     drop(r);
     let mut execution = snapshot(state, broker, false).await?;
     if now().saturating_sub(snap.time) > 180
-        || ((execution.bid - snap.bid) / snap.bid).abs() > 0.0005
-        || ((execution.ask - snap.ask) / snap.ask).abs() > 0.0005
+        || ((execution.bid - snap.bid) / snap.bid).abs() > ai_swarm::MAX_QUOTE_DRIFT
+        || ((execution.ask - snap.ask) / snap.ask).abs() > ai_swarm::MAX_QUOTE_DRIFT
     {
         return Err("Цена изменилась или решение устарело; требуется новый анализ".into());
     }
@@ -487,6 +491,11 @@ async fn step_inner(state: &AppState, broker: BrokerId, cloud_only: bool, epoch:
         return Err("Ответ отменён остановкой Auto".into());
     }
     r.paper.mark(&execution, &s)?;
+    // A swarm entry was sized at the analysed quote; re-fit it to the execution quote and the
+    // current paper state so a small allowed move does not get the winning entry rejected.
+    if s.swarm_scouts >= 2 {
+        answer = ai_swarm::fit_to_quote(answer, &s, &execution, &r.paper.state());
+    }
     if let Err(error) = r.paper.apply(answer, &execution, &s, now()) {
         let _ = r.paper.record_rejection(&execution, &error, now());
         state.ai.save(&r)?;
@@ -730,10 +739,8 @@ pub async fn ai_setup_model(app: AppHandle, state: State<'_, AppState>) -> Resul
         .await;
         if let Err(e) = result {
             state.ai.inner.lock().await.setup = json!({"status":e,"progress":0});
-        } else {
-            if let Err(error) = ensure_server(&state).await {
-                state.ai.inner.lock().await.setup = json!({"status":error,"progress":0});
-            }
+        } else if let Err(error) = ensure_server(&state).await {
+            state.ai.inner.lock().await.setup = json!({"status":error,"progress":0});
         }
         state.ai.setup_busy.store(false, Ordering::SeqCst);
     });
@@ -802,14 +809,32 @@ mod tests {
     fn budget_fails_closed_and_periods_use_calendar_month() {
         let mut c = Costs::default();
         let s = AiSettings::default();
-        assert!(c.reserve(0.8, &s).is_ok());
-        assert!(c.reserve(0.3, &s).is_err());
-        assert!(c.reserve(f64::NAN, &s).is_err());
+        assert!(c.reserve(0.8, 1, &s).is_ok());
+        assert!(c.reserve(0.3, 1, &s).is_err());
+        assert!(c.reserve(f64::NAN, 1, &s).is_err());
         assert_eq!(month_id(0), 1970 * 12 + 1);
         let (day, month) = (c.day, c.month);
-        c.refund_unsent(day, month, 0.8);
+        c.refund_unsent(day, month, 0.8, 1);
         assert_eq!(c.day_spent, 0.0);
         assert_eq!(c.month_spent, 0.0);
+        assert_eq!(c.requests_today, 0);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_swarm_round_spends_one_request_slot_per_call() {
+        let mut c = Costs::default();
+        let mut s = AiSettings::default();
+        s.max_cloud_requests_per_day = 10;
+        s.api_daily_budget_usd = 100.0;
+        s.api_monthly_budget_usd = 100.0;
+        // Six scouts and five voters are eleven requests: more than the ten allowed today.
+        assert!(c.reserve(0.1, 11, &s).is_err());
+        assert!(c.reserve(0.1, 8, &s).is_ok());
+        assert_eq!(c.requests_today, 8);
+        assert!(c.reserve(0.1, 3, &s).is_err());
+        let (day, month) = (c.day, c.month);
+        c.refund_unsent(day, month, 0.1, 8);
         assert_eq!(c.requests_today, 0);
     }
 
@@ -833,7 +858,7 @@ mod tests {
         let first = AiState::new(path.clone());
         {
             let mut r = first.inner.lock().await;
-            r.costs.reserve(0.5, &AiSettings::default()).unwrap();
+            r.costs.reserve(0.5, 1, &AiSettings::default()).unwrap();
             r.running = true;
             r.broker = Some(BrokerId::Binance);
             first.save(&r).unwrap();
