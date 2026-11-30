@@ -1,9 +1,14 @@
 """Synthetic regressions: no external market data or network required."""
 import importlib.util
+import unittest
 from pathlib import Path
-import numpy as np
-import pandas as pd
-import pytest
+
+try:
+    import numpy as np
+    import pandas as pd
+    import pytest
+except ImportError as missing:  # the plain unittest run in CI has no research extras
+    raise unittest.SkipTest(f"research dependencies are not installed: {missing}")
 from aegis_lab.research import smc, smc_models, smc_search, ict_full
 
 
