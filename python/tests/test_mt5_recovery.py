@@ -2,6 +2,7 @@
 
 import os
 import sys
+os.environ.setdefault("AEGIS_SPREAD_LOG_DIR", __import__("tempfile").mkdtemp(prefix="aegis-spread-"))
 import unittest
 
 for _path in (os.path.join(os.path.dirname(__file__), "fake_mt5"), os.path.join(os.path.dirname(__file__), "..")):

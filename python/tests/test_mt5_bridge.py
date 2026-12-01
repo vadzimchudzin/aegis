@@ -3,6 +3,7 @@ import io
 import json
 import os
 import sys
+os.environ.setdefault("AEGIS_SPREAD_LOG_DIR", __import__("tempfile").mkdtemp(prefix="aegis-spread-"))
 import time
 import unittest
 from unittest.mock import patch
