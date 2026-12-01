@@ -223,7 +223,7 @@ def williams(mk: Mkt, scn: str, k: float, trend: bool) -> pd.DataFrame:
         if i < 0:
             continue
         slip = slip0 * op / REF
-        cost = half_cost(scn, mk.hm[i], op) + half_cost(scn, 1630, op) + slip
+        cost = half_cost(scn, mk.hm[i], op) + half_cost(scn, 990, op) + slip
         if side == 9:
             rows.append({"d": mk.days[d], "side": 0, "entry": op, "risk": dist, "kind": 1,
                          "gross_r": -1.0, "net_r": -1.0 - (cost + slip) / dist})
@@ -232,7 +232,7 @@ def williams(mk: Mkt, scn: str, k: float, trend: bool) -> pd.DataFrame:
         risk = abs(fill - stop)
         ex, kind, xj = _manage(mk.o, mk.h, mk.l, i, xi, side, fill, stop,
                                fill + side * 100 * risk, 0.0)
-        c = (float(cost) + float(half_cost(scn, mk.hm[xj], op) - half_cost(scn, 1630, op))
+        c = (float(cost) + float(half_cost(scn, mk.hm[xj], op) - half_cost(scn, 990, op))
              + (slip if kind == 1 else 0.0))
         rows.append(_row(mk.days[d], side, fill, ex, kind, risk, c))
     return pd.DataFrame(rows).set_index("d")
