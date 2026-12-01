@@ -58,7 +58,7 @@ def main() -> None:
             eq = x.cumsum()
             yrs = x.groupby(x.index.year).sum()
             print(f"| {name} | {x.mean() * 252 * 100:+.1f} | {x.std() * np.sqrt(252) * 100:.1f} | "
-                  f"{_sharpe(x):+.2f} | {(eq.cummax() - eq).max() * 100:.1f}% | "
+                  f"{_sharpe(x):+.2f} | {(eq.cummax().clip(lower=0) - eq).max() * 100:.1f}% | "
                   f"{(yrs > 0).sum()}/{len(yrs)} |")
         print("\nBy year, %: " + ", ".join(f"{y} {v:+.1f}" for y, v in
                                           (p.groupby(p.index.year).sum() * 100).items()))

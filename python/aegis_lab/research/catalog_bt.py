@@ -180,8 +180,10 @@ def range_breakout(mk: Mkt, scn: str, r0: int, r1: int, w1: int, x: int, target_
         slip = slip0 * k
         cost = half_cost(scn, mk.hm[i], px) + half_cost(scn, mk.hm[xi], px) + slip
         if side == 9:
+            if min_stop_adr and not rng >= min_stop_adr * mk.adr14[d]:
+                continue
             rows.append({"d": mk.days[d], "side": 0, "entry": px, "risk": rng, "kind": 1,
-                         "gross_r": -1.0, "net_r": -1.0 - cost / rng})
+                         "gross_r": -1.0, "net_r": -1.0 - (cost + slip) / rng})
             continue
         stop = lo - buf if side == 1 else hi + buf
         if cap_pct is not None and abs(fill - stop) > cap_pct / 100 * fill:
@@ -190,8 +192,9 @@ def range_breakout(mk: Mkt, scn: str, r0: int, r1: int, w1: int, x: int, target_
         if risk <= 0 or (min_stop_adr and not risk >= min_stop_adr * mk.adr14[d]):
             continue
         tgt = fill + side * target_r * risk
-        ex, kind, _ = _manage(mk.o, mk.h, mk.l, i, xi, side, fill, stop, tgt, be_r)
-        c = float(cost) + (slip if kind == 1 else 0.0)
+        ex, kind, xj = _manage(mk.o, mk.h, mk.l, i, xi, side, fill, stop, tgt, be_r)
+        c = (float(cost) + float(half_cost(scn, mk.hm[xj], px) - half_cost(scn, mk.hm[xi], px))
+             + (slip if kind == 1 else 0.0))
         rows.append(_row(mk.days[d], side, fill, ex, kind, risk, c))
     return pd.DataFrame(rows).set_index("d") if rows else pd.DataFrame()
 
@@ -223,13 +226,14 @@ def williams(mk: Mkt, scn: str, k: float, trend: bool) -> pd.DataFrame:
         cost = half_cost(scn, mk.hm[i], op) + half_cost(scn, 1630, op) + slip
         if side == 9:
             rows.append({"d": mk.days[d], "side": 0, "entry": op, "risk": dist, "kind": 1,
-                         "gross_r": -1.0, "net_r": -1.0 - cost / dist})
+                         "gross_r": -1.0, "net_r": -1.0 - (cost + slip) / dist})
             continue
         stop = op
         risk = abs(fill - stop)
-        ex, kind, _ = _manage(mk.o, mk.h, mk.l, i, xi, side, fill, stop,
-                              fill + side * 100 * risk, 0.0)
-        c = float(cost) + (slip if kind == 1 else 0.0)
+        ex, kind, xj = _manage(mk.o, mk.h, mk.l, i, xi, side, fill, stop,
+                               fill + side * 100 * risk, 0.0)
+        c = (float(cost) + float(half_cost(scn, mk.hm[xj], op) - half_cost(scn, 1630, op))
+             + (slip if kind == 1 else 0.0))
         rows.append(_row(mk.days[d], side, fill, ex, kind, risk, c))
     return pd.DataFrame(rows).set_index("d")
 
@@ -289,6 +293,17 @@ def donchian_m15(m: pd.DataFrame, scn: str, n: int, vol_filter: bool, atr_mult: 
         risk = atr_mult * atr[i]
         stop = entry - side * risk
         t_in, i_in = ts[i + 1], i + 1
+    if pos != 0:  # position still open at the end of the data: stop on the last bar, else close
+        j = len(q) - 1
+        hit = (l[j] <= stop) if pos == 1 else (h[j] >= stop)
+        exit_px = (min(stop, o[j]) if pos == 1 else max(stop, o[j])) if hit else c[j]
+        kind = 1 if hit else 0
+        k = entry / REF
+        sw = nights(t_in, ts[j]) * (SWAP_LONG if pos == 1 else SWAP_SHORT) * k * (scn != "G")
+        cost = (float(half_cost(scn, hm[i_in], entry) + half_cost(scn, hm[j], entry))
+                + (slip * k if kind else 0))
+        rows.append(_row(pd.Timestamp(t_in * 60_000_000_000).normalize(), pos, entry, exit_px,
+                         kind, risk, cost, sw))
     return pd.DataFrame(rows).set_index("d")
 
 
@@ -337,6 +352,15 @@ def turtle_regime(dd: pd.DataFrame, scn: str, n_in=20, n_out=10, sma=200, atr_mu
             pos, k_in, entry = side, i + 1, o[i + 1]
             risk = atr_mult * atr[i]
             stop = entry - side * risk
+    if pos:  # position still open at the end of the data: stop on the last day, else close
+        j = len(dd) - 1
+        hit = (pos == 1 and l[j] <= stop) or (pos == -1 and h[j] >= stop)
+        ex = (min(stop, o[j]) if pos == 1 else max(stop, o[j])) if hit else c[j]
+        nn = sum(3 if days[x].dayofweek == 3 else 1 for x in range(k_in + 1, j + 1))
+        k = entry / REF
+        sw = nn * (SWAP_LONG if pos == 1 else SWAP_SHORT) * k * (scn != "G")
+        cost = 2 * float(half_cost(scn, 600, entry)) + (slip * k if hit else 0)
+        rows.append(_row(days[k_in], pos, entry, ex, int(hit), risk, cost, sw))
     return pd.DataFrame(rows).set_index("d")
 
 
@@ -376,7 +400,7 @@ def r_stats(t: pd.DataFrame, lo: str, hi: str) -> dict:
     years = (int(hi) - int(lo) + 1) if hi != "2025" else (int("2024") - int(lo) + 1 + 2 / 12)
     pos, neg = r[r > 0].sum(), -r[r < 0].sum()
     eq = r.cumsum()
-    dd = (eq.cummax() - eq).max()
+    dd = (eq.cummax().clip(lower=0) - eq).max()
     return {"n": len(x), "gross": x.gross_r.mean(), "net": r.mean(),
             "t": r.mean() / r.std() * np.sqrt(len(r)) if r.std() > 0 else 0,
             "pf": pos / neg if neg > 0 else np.inf, "win": (r > 0).mean(),

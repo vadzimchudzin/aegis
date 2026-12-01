@@ -30,15 +30,15 @@ Code: `python -m aegis_lab.research.catalog_bt` (all tables) and
 | 5 | Follow the FOMC move to next day | +49.7 bp (t 2.3) → +9.8 bp (t 0.6) | +48.6 bp → +8.7 bp |
 | 7 | London Asian-range breakout, MQL5 rules | +0.047R (t 1.6) → +0.057R (t 1.6) | +0.024R → +0.033R |
 | 7 | same, no 0.3-1.6% range band | +0.060R (t 2.4) → +0.065R (t 2.0) | +0.030R → +0.036R |
-| 8 | London 30-min ORB, 2R | +0.123R (t 4.1) → +0.033R (t 0.9) | +0.055R → −0.034R |
-| 8 | same, stop ≥ 10% ADR | +0.119R (t 3.4) → +0.061R (t 1.5) | +0.064R → +0.001R |
-| 9 | NY ORB 1 min | +0.056R → −0.060R | −0.192R → −0.250R |
+| 8 | London 30-min ORB, 2R | +0.123R (t 4.1) → +0.033R (t 0.9) | +0.055R → −0.035R |
+| 8 | same, stop ≥ 10% ADR | +0.119R (t 3.4) → +0.061R (t 1.5) | +0.064R → 0.000R |
+| 9 | NY ORB 1 min | +0.054R → −0.062R | −0.196R → −0.253R |
 | 9 | NY ORB 15 min | +0.072R (t 2.6) → +0.060R (t 1.8) | +0.014R → +0.008R |
 | 9 | NY ORB 30 min | +0.047R (t 1.9) → +0.062R (t 2.1) | +0.005R → +0.024R |
 | 9 | NY ORB 60 / 180 min | ≈ 0 | ≈ 0 |
 | 10 | Donchian M15 N=20 (± ATR filter) | −0.012R → −0.016R | −0.049R → −0.056R |
 | 10 | Donchian M15 N=55 | +0.051R (t 1.5) → +0.035R (t 0.9) | +0.020R → 0.000R |
-| 11 | Daily 20/10 breakout, SMA200 regime | +0.09R (n 63, t 0.5) → +0.11R (n 34) | same |
+| 11 | Daily 20/10 breakout, SMA200 regime | +0.09R (n 63, t 0.5) → +0.16R (n 35, t 0.5) | same |
 | 13 | Williams k=0.5 | +0.128R (t 3.5) → +0.035R (t 0.9) | +0.106R → +0.012R |
 | 13 | Williams k=0.7 | +0.096R (t 2.9) → +0.045R (t 1.3) | +0.079R → +0.028R |
 
@@ -54,7 +54,7 @@ Correlations out of sample are ≤ 0.4 (London range vs Williams), mostly ≈ 0.
 | Costs | 2008-2018 | 2019-2025 |
 |---|---|---|
 | A | +23.5%/yr, Sharpe 1.92, max DD 12%, 11/11 years up | +15.1%/yr, Sharpe 1.19, max DD 17%, 7/7 years up |
-| B | +12.3%/yr, Sharpe 1.00, max DD 18%, 9/11 years up | +3.0%/yr, Sharpe 0.24, max DD 26%, 4/7 years up |
+| B | +12.2%/yr, Sharpe 1.00, max DD 18%, 9/11 years up | +3.0%/yr, Sharpe 0.24, max DD 26%, 4/7 years up |
 
 Sizes: Asia 0.83× notional; breakouts 0.25-0.32% risk per trade.
 
