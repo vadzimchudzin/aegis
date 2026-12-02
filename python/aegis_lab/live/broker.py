@@ -196,6 +196,29 @@ class MT5Broker(Broker):
         if not mt5.symbol_select(symbol, True):
             raise RuntimeError(f"{symbol} is not available on this account")
         self.info = mt5.symbol_info(symbol)
+        self.last_retcode = None
+        import time as _t
+
+        self.sleep = _t.sleep
+
+    def check_clock(self, utc_now=None) -> Optional[str]:
+        """Server time must be New York + offset (RoboForex: +7 all year). Returns a problem or None.
+        Only meaningful while ticks are flowing (not on weekends)."""
+        from zoneinfo import ZoneInfo
+
+        t = self.mt5.symbol_info_tick(self.symbol)
+        if t is None or not t.time:
+            return None
+        utc_now = utc_now or dt.datetime.now(dt.timezone.utc)
+        tick_utc_naive = dt.datetime.utcfromtimestamp(int(t.time))  # MT5 stamps server wall time as epoch
+        if (utc_now.replace(tzinfo=None) - tick_utc_naive).total_seconds() < -86400:
+            return None
+        ny = utc_now.astimezone(ZoneInfo("America/New_York")).replace(tzinfo=None)
+        age = abs((tick_utc_naive - dt.timedelta(hours=self.off)) - ny).total_seconds()
+        if age > 600 and abs(age - 3600 * round(age / 3600)) < 600:
+            return (f"server clock is not New York +{self.off} h (off by {round(age / 3600)} h); "
+                    f"set --server-offset")
+        return None
 
     def _fill(self):
         allowed = int(self.info.filling_mode)
@@ -212,12 +235,29 @@ class MT5Broker(Broker):
                 return k
         return None
 
-    def _send(self, req) -> Optional[int]:
-        r = self.mt5.order_send(req)
-        if r is None or r.retcode not in (self.mt5.TRADE_RETCODE_DONE, getattr(self.mt5, "TRADE_RETCODE_PLACED", 10008)):
-            print(f"order rejected: {req} -> {None if r is None else (r.retcode, r.comment)}", flush=True)
-            return None
-        return int(r.order or r.deal or 1)
+    OK = (10008, 10009, 10010)  # placed, done, done partially
+    TRANSIENT = (10004, 10012, 10020, 10021, 10024, 10031)  # requote, timeout, price changed,
+    # off quotes, too many requests, no connection: worth another try with a fresh price
+    INVALID_PRICE = (10015, 10016)  # invalid price / stops: a stop level the market already passed
+
+    def _send(self, req, tries: int = 3) -> Optional[int]:
+        sleep = self.sleep
+        self.last_retcode = None
+        for i in range(tries):
+            if req.get("action") == self.mt5.TRADE_ACTION_DEAL and "price" in req:
+                t = self.mt5.symbol_info_tick(self.symbol)
+                buy = req["type"] == self.mt5.ORDER_TYPE_BUY
+                req["price"] = t.ask if buy else t.bid
+            r = self.mt5.order_send(req)
+            code = None if r is None else int(r.retcode)
+            self.last_retcode = code
+            if code in self.OK:
+                return int(r.order or r.deal or 1)
+            print(f"order try {i + 1} failed: {req} -> {None if r is None else (r.retcode, r.comment)}", flush=True)
+            if code is not None and code not in self.TRANSIENT:
+                return None
+            sleep(0.5 * (i + 1))
+        return None
 
     def _rnd(self, px: float) -> float:
         return round(px, int(self.info.digits))
@@ -257,6 +297,25 @@ class MT5Broker(Broker):
         return out
 
     def _pending(self, sleeve, typ, level, lots, sl, tp):
+        """A stop order whose level the market already passed is refused by the server. The
+        backtest fills such a stop at the bar's open, so do the same: enter at market, keep the
+        stop and target, and only if the stop is still on the right side of the price."""
+        oid = self._send_pending(sleeve, typ, level, lots, sl, tp)
+        if oid is not None or self.last_retcode not in self.INVALID_PRICE:
+            return oid
+        t = self.mt5.symbol_info_tick(self.symbol)
+        side = 1 if typ == self.mt5.ORDER_TYPE_BUY_STOP else -1
+        px = t.ask if side == 1 else t.bid
+        if side * (px - level) < 0 or side * (px - sl) <= 0:
+            return None
+        print(f"{sleeve}: stop {level} already passed, entering at market {px}", flush=True)
+        return self._send({"action": self.mt5.TRADE_ACTION_DEAL, "symbol": self.symbol, "volume": lots,
+                           "type": self.mt5.ORDER_TYPE_BUY if side == 1 else self.mt5.ORDER_TYPE_SELL,
+                           "price": px, "sl": self._rnd(sl), "tp": self._rnd(tp) if tp else 0.0,
+                           "deviation": self.dev, "magic": magic(sleeve), "comment": f"aegis {sleeve}",
+                           "type_time": self.mt5.ORDER_TIME_GTC, "type_filling": self._fill()})
+
+    def _send_pending(self, sleeve, typ, level, lots, sl, tp):
         return self._send({"action": self.mt5.TRADE_ACTION_PENDING, "symbol": self.symbol,
                            "volume": lots, "type": typ, "price": self._rnd(level),
                            "sl": self._rnd(sl), "tp": self._rnd(tp) if tp else 0.0,

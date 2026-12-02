@@ -85,6 +85,17 @@ class Book:
     pending: Dict[str, List[int]] = field(default_factory=dict)
     plan: Dict[str, dict] = field(default_factory=dict)  # target_r, be_r, cap_pct, risk per sleeve
     managed: Dict[str, int] = field(default_factory=dict)  # position id -> fill fixed (1)
+    # sleeves whose orders/positions must be gone; retried every minute until the broker agrees
+    must_close: List[str] = field(default_factory=list)
+    must_cancel: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Control:
+    """Commands from a person (the app's buttons), read from a control file each minute."""
+    paused: bool = False  # no new entries; open trades are still managed and closed on time
+    flatten: bool = False  # one-shot: close everything now
+    reset_halt: bool = False  # one-shot: clear a drawdown halt
 
 
 class Trader:
@@ -92,7 +103,11 @@ class Trader:
                  state_path: Optional[pathlib.Path] = None, log=print):
         self.b, self.sleeves, self.risk, self.path, self.log = broker, sleeves, risk, state_path, log
         self.book = Book()
+        self.control = Control()
         self.events: List[str] = []
+        self.last_step: Optional[dt.datetime] = None
+        self.last_bar: Optional[dt.datetime] = None
+        self.stale_after = dt.timedelta(minutes=5)
         self._load()
 
     # ---------------------------------------------------------------- persistence
@@ -102,7 +117,8 @@ class Trader:
         d = json.loads(self.path.read_text())
         self.risk.st = RiskState(**d.get("risk", {}))
         bk = d.get("book", {})
-        self.book = Book(bk.get("pending", {}), bk.get("plan", {}), bk.get("managed", {}))
+        self.book = Book(bk.get("pending", {}), bk.get("plan", {}), bk.get("managed", {}),
+                         bk.get("must_close", []), bk.get("must_cancel", []))
         for s in self.sleeves:
             st = d.get("sleeves", {}).get(s.name)
             if st:
@@ -124,16 +140,32 @@ class Trader:
     def _say(self, now, msg):
         line = f"{now:%Y-%m-%d %H:%M} NY  {msg}"
         self.events.append(line)
+        del self.events[:-500]
         self.log(line)
 
     # ---------------------------------------------------------------- one minute
     def step(self, now: dt.datetime, bars) -> None:
+        self.last_step = now
+        self.last_bar = bars[-1].t if bars else None
+        c = self.control
+        if c.reset_halt:
+            c.reset_halt = False
+            if self.risk.st.halted:
+                self._say(now, f"halt '{self.risk.st.halted}' cleared by a person; peak reset to equity")
+                self.risk.st.halted = ""
+                self.risk.st.peak = self.b.equity()
+        if c.flatten:
+            c.flatten = False
+            self._say(now, "flatten requested by a person")
+            self.flatten(now)
         eq = self.b.equity()
         why = self.risk.update(now, eq)
         if why:
             self._say(now, f"RISK: {why}. Flattening everything.")
             self.flatten(now)
+        self._sweep(now)
         self._manage(now)
+        self._protect(now)
         price = self.b.price()
         session = session_of(now)
         for s in self.sleeves:
@@ -142,10 +174,54 @@ class Trader:
                 # the session ended before the sleeve's exit time (early close, holiday, outage)
                 st.closed = True
                 self._apply(now, Intent("close", s.name, reason="session ended before exit time"))
+        fresh = bool(bars) and now - bars[-1].t <= self.stale_after
         for s in self.sleeves:
             for it in s.step(now, bars, price):
+                if it.kind in ("oco", "market"):
+                    if c.paused:
+                        self._say(now, f"{it.sleeve}: skip entry, paused by a person")
+                        continue
+                    if not fresh:
+                        self._say(now, f"{it.sleeve}: skip entry, no fresh bars "
+                                       f"(last {bars[-1].t if bars else 'none'})")
+                        continue
                 self._apply(now, it)
         self.save()
+
+    def _sweep(self, now):
+        """Retry closes and cancels the broker refused or that got lost in a restart."""
+        pos, ords = self.b.positions(), self.b.orders()
+        for sleeve in list(self.book.must_close):
+            left = [p for p in pos if p.sleeve == sleeve]
+            for o in ords:
+                if o.sleeve == sleeve:
+                    self.b.cancel(o.id)
+            for p in left:
+                if self.b.close(p.id):
+                    self._say(now, f"{sleeve}: retried close of {p.id}")
+            if not left and not any(o.sleeve == sleeve for o in self.b.orders()):
+                self.book.must_close.remove(sleeve)
+        for sleeve in list(self.book.must_cancel):
+            mine = [o for o in ords if o.sleeve == sleeve]
+            for o in mine:
+                self.b.cancel(o.id)
+            if not any(o.sleeve == sleeve for o in self.b.orders()):
+                self.book.must_cancel.remove(sleeve)
+        # pending OCO legs that vanished without a fill (expired, rejected, removed by hand)
+        live = {o.id for o in self.b.orders()}
+        for sleeve, ids in list(self.book.pending.items()):
+            if ids and not any(i in live for i in ids) and not any(p.sleeve == sleeve for p in pos):
+                self.book.pending.pop(sleeve)
+
+    def _protect(self, now):
+        """Every position must carry a stop. One without (a restart lost its plan, the broker
+        dropped the modify) gets the disaster stop."""
+        for p in self.b.positions():
+            if p.sl:
+                continue
+            sl = p.entry * (1 - p.side * self.risk.lim.asia_stop_pct / 100)
+            if self.b.modify(p.id, sl, p.tp):
+                self._say(now, f"{p.sleeve}: position {p.id} had no stop, set {sl:.2f}")
 
     def flatten(self, now):
         for o in self.b.orders():
@@ -163,6 +239,8 @@ class Trader:
 
     def _apply(self, now, it: Intent):
         if it.kind == "cancel":
+            if it.sleeve not in self.book.must_cancel:
+                self.book.must_cancel.append(it.sleeve)
             for o in self.b.orders():
                 if o.sleeve == it.sleeve:
                     self.b.cancel(o.id)
@@ -170,6 +248,8 @@ class Trader:
             self.book.pending.pop(it.sleeve, None)
             return
         if it.kind == "close":
+            if it.sleeve not in self.book.must_close:
+                self.book.must_close.append(it.sleeve)
             for o in self.b.orders():
                 if o.sleeve == it.sleeve:
                     self.b.cancel(o.id)
@@ -257,6 +337,28 @@ class Trader:
         live = {str(p.id) for p in pos}
         self.book.managed = {k: v for k, v in self.book.managed.items() if k in live}
 
+    # ---------------------------------------------------------------- status for the app
+    def status(self) -> dict:
+        st = self.risk.st
+        eq = self.b.equity()
+        return {
+            "now": self.last_step.isoformat() if self.last_step else None,
+            "last_bar": self.last_bar.isoformat() if self.last_bar else None,
+            "equity": eq, "peak": st.peak, "day_start": st.day_start,
+            "day_pct": (eq / st.day_start - 1) * 100 if st.day_start else 0.0,
+            "dd_pct": (1 - eq / st.peak) * 100 if st.peak else 0.0,
+            "size_mult": self.risk.size_mult(eq), "halted": st.halted,
+            "spread": self.b.spread(), "paused": self.control.paused,
+            "limits": asdict(self.risk.lim),
+            "sleeves": [{"name": s.name, "weight": s.weight,
+                         "session": s.state.session.isoformat() if s.state.session else None,
+                         "done": s.state.done, "placed": s.state.placed, "closed": s.state.closed}
+                        for s in self.sleeves],
+            "orders": [asdict(o) for o in self.b.orders()],
+            "positions": [dict(asdict(p), opened=p.opened.isoformat()) for p in self.b.positions()],
+            "events": self.events[-60:],
+        }
+
     # ---------------------------------------------------------------- report
     def report(self, now) -> str:
         eq = self.b.equity()
@@ -269,5 +371,4 @@ class Trader:
         for p in pos:
             lines.append(f"open: {p.sleeve} {'long' if p.side > 0 else 'short'} {p.lots:.2f} at {p.entry:.2f}, stop {p.sl:.2f}")
         lines += self.events[-20:]
-        self.events.clear()
         return "\n".join(lines)

@@ -35,8 +35,9 @@ backtest trade is matched, same side, R within 0.05 on 97-100% of trades. The tr
 the days when both OCO legs fill in one minute, which the backtest books as a full loss.
 
 Replay of the untouched holdout (Mar 2025 - Nov 2026, $10,000, price-list costs, risk manager on):
-+32.6%, no risk halts. London range +$1,535, Williams +$1,425, London 30m +$403, Asia +$249,
-NY ORB -$113. At $10,000 some Williams trades are below 0.01 lot and are skipped; use $50,000+ on
++33.7%, no risk halts. London range +$1,578, Williams +$1,216, London 30m +$508, Asia +$150,
+NY ORB -$58. (Without the fresh-data guard below it is +34.8%: the guard skips entries right after
+the holes in the history, as it would after a frozen feed live.) At $10,000 some Williams trades are below 0.01 lot and are skipped; use $50,000+ on
 the demo.
 
 ## Running it on the RoboForex demo
@@ -45,13 +46,32 @@ Needs Windows (the MetaTrader5 Python package is Windows only), a **hedging** MT
 (the sleeves overlap and can hold opposite positions) and server time = New York + 7 h.
 
 ```
-pip install MetaTrader5 numpy
+pip install MetaTrader5 numpy tzdata
 set AEGIS_MT5_PASSWORD=...
 set AEGIS_REPORT_WEBHOOK=https://...   (optional: daily report at 17:05 NY)
 python -m aegis_lab.live --broker mt5 --login 12345678 --server RoboForex-Demo --scale 1.0
 ```
 
-Run it as a service (Task Scheduler "at startup", restart on failure). Replay any period:
+Windows has no time-zone database, so `tzdata` is required; without it the trader refuses to
+start instead of trading at the wrong hours. It also refuses a real (non-demo) account unless
+`--allow-real` is passed. `--status status.json` writes the state every minute and
+`--control control.json` takes commands (pause, flatten, reset a halt, stop); the GOLD-3Po app uses
+both. Run it as a service (Task Scheduler "at startup", restart on failure).
+
+## Failure handling
+
+| Failure | What the trader does |
+|---|---|
+| requote, timeout, price changed, no connection (MT5 10004/10012/10020/10021/10024/10031) | retries up to 3 times with a fresh price |
+| stop level already passed when the order is sent (10015/10016) | enters at market with the same stop and target, as the backtest fills at the open; skips if the price is already past the stop |
+| close or cancel refused | remembered in the state file and retried every minute until the broker shows it gone |
+| a position without a stop (lost modify, restart) | gets the 2% disaster stop |
+| OCO legs removed by hand or expired | forgotten, so the sleeve does not wait on them |
+| no new bar for 5 minutes (frozen feed) | no new entries; open trades are still managed |
+| terminal disconnected or a step throws | reconnects with backoff, reports after 3, 30 and 300 failures |
+| server clock not New York + offset | warning in the status and the log at start |
+| session ends before the exit time (holiday, early close) | closes at the first bar of the next session |
+| restart at any moment | state file + magic numbers: no doubled orders (tested every 6 h over 6 years) | Replay any period:
 `python -m aegis_lab.live --broker paper --replay bars.parquet --start 2026-01-01`.
 
 ## Stress tests
