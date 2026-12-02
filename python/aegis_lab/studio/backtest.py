@@ -23,38 +23,46 @@ from ..live.sleeves import Bar, Sleeve
 from .spec import SpecError, compile_spec, load_dir
 
 
-def read_history(path, server_offset: int = 7):
-    """1-minute bars as a DataFrame o/h/l/c on a naive New York index.
+def _csv_bars(p: pathlib.Path, server_offset: int) -> List[Bar]:
+    """CSV without pandas, so the packaged app stays small. MT5 export (<DATE> <TIME> <OPEN>...,
+    server time) is shifted back `server_offset` hours; a plain time,o,h,l,c file is NY time."""
+    import csv
 
-    Takes the research parquet (already NY time), or a CSV exported from MetaTrader 5
-    (History Center / "Bars" export: <DATE> <TIME> <OPEN> <HIGH> <LOW> <CLOSE> in server time,
-    which is `server_offset` hours ahead of New York), or a plain CSV time,o,h,l,c in NY time.
-    """
-    import pandas as pd
-
-    p = pathlib.Path(path)
-    if p.suffix.lower() == ".parquet":
-        return pd.read_parquet(p)
-    head = p.read_text(encoding="utf-8", errors="replace")[:200]
-    if "<DATE>" in head:
-        df = pd.read_csv(p, sep=None, engine="python")
-        df.columns = [c.strip("<>").lower() for c in df.columns]
-        t = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str), format="mixed")
-        out = pd.DataFrame({"o": df["open"], "h": df["high"], "l": df["low"], "c": df["close"]})
-        out.index = pd.DatetimeIndex(t) - pd.Timedelta(hours=server_offset)
-        return out.sort_index()
-    df = pd.read_csv(p)
-    cols = {c.lower(): c for c in df.columns}
-    tcol = next((cols[k] for k in ("time", "t", "datetime", "date") if k in cols), df.columns[0])
-    pick = lambda *ks: df[next(cols[k] for k in ks if k in cols)]
-    out = pd.DataFrame({"o": pick("o", "open"), "h": pick("h", "high"), "l": pick("l", "low"),
-                        "c": pick("c", "close")})
-    out.index = pd.DatetimeIndex(pd.to_datetime(df[tcol]))
-    return out.sort_index()
+    with p.open(encoding="utf-8-sig", errors="replace", newline="") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+        rows = csv.reader(f, dialect)
+        head = [h.strip().strip("<>").lower() for h in next(rows)]
+        ix = {h: i for i, h in enumerate(head)}
+        mt5 = "date" in ix and "time" in ix
+        shift = dt.timedelta(hours=server_offset if mt5 else 0)
+        pick = lambda *ks: next(ix[k] for k in ks if k in ix)
+        io, ih, il, ic = pick("open", "o"), pick("high", "h"), pick("low", "l"), pick("close", "c")
+        it = None if mt5 else pick("time", "t", "datetime", "date")
+        out = []
+        for r in rows:
+            if not r:
+                continue
+            ts = f"{r[ix['date']]} {r[ix['time']]}" if mt5 else r[it]
+            t = dt.datetime.fromisoformat(ts.strip().replace(".", "-", 2).replace("T", " ")[:19]) - shift
+            out.append(Bar(t, float(r[io]), float(r[ih]), float(r[il]), float(r[ic])))
+    out.sort(key=lambda b: b.t)
+    return out
 
 
 def load_bars(path, start=None, end=None, server_offset: int = 7) -> List[Bar]:
-    df = read_history(path, server_offset)
+    """1-minute bars on New York time from the research parquet (needs pandas) or a CSV:
+    an MT5 \"Bars\" export (<DATE> <TIME> <OPEN> <HIGH> <LOW> <CLOSE>, server time) or time,o,h,l,c."""
+    p = pathlib.Path(path)
+    if p.suffix.lower() != ".parquet":
+        bars = _csv_bars(p, server_offset)
+        lo = dt.datetime.fromisoformat(start) if start else None
+        hi = dt.datetime.fromisoformat(end) + dt.timedelta(days=1) if end else None
+        return [b for b in bars if (lo is None or b.t >= lo) and (hi is None or b.t < hi)]
+    import pandas as pd
+
+    df = pd.read_parquet(p)
     if start:
         df = df.loc[start:]
     if end:
