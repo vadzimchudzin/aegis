@@ -182,3 +182,23 @@ class History(unittest.TestCase):
             bars = backtest.load_bars(p)
             self.assertEqual(bars[0].t, dt.datetime(2026, 3, 3, 9, 30))
             self.assertEqual((bars[0].o, bars[0].c), (2000.0, 2000.5))
+
+
+class Check(unittest.TestCase):
+    def test_check_mode_reports_the_bad_field(self):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "x.json"
+            p.write_text(json.dumps(base(exit_at=None)))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = backtest.main(["--check", "--file", str(p)])
+            self.assertEqual(code, 2)
+            self.assertIn("exit_at", json.loads(buf.getvalue())["error"])
+            p.write_text(json.dumps(base()))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(backtest.main(["--check", "--file", str(p)]), 0)

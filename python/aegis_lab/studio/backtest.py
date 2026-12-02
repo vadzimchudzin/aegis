@@ -139,7 +139,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--strategies", help="folder of *.json strategy files")
     ap.add_argument("--file", action="append", default=[], help="one strategy file (repeatable)")
-    ap.add_argument("--bars", required=True, help="1-minute parquet, NY time index, columns o h l c")
+    ap.add_argument("--check", action="store_true", help="only check the strategy files and exit")
+    ap.add_argument("--bars", help="1-minute parquet, NY time index, columns o h l c")
     ap.add_argument("--server-offset", type=int, default=7, help="MT5 CSV: server time minus New York")
     ap.add_argument("--from", dest="start")
     ap.add_argument("--to", dest="end")
@@ -157,11 +158,17 @@ def main(argv=None) -> int:
         sleeves = load_dir(a.strategies, a.scale) if a.strategies else []
         for f in a.file:
             sleeves.append(compile_spec(json.loads(pathlib.Path(f).read_text(encoding="utf-8")), a.scale))
-    except SpecError as e:
+    except (SpecError, json.JSONDecodeError, OSError) as e:
         print(json.dumps({"error": str(e)}))
         return 2
+    if a.check:
+        print(json.dumps({"ok": True, "strategies": [s.name for s in sleeves]}))
+        return 0
     if not sleeves:
         print(json.dumps({"error": "no enabled strategies"}))
+        return 2
+    if not a.bars:
+        print(json.dumps({"error": "--bars is needed"}))
         return 2
     try:
         bars = load_bars(a.bars, a.start, a.end, a.server_offset)
