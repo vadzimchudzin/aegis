@@ -1,0 +1,180 @@
+"""Backtest strategy files on 1-minute history with the live Trader and RiskManager.
+
+    python -m aegis_lab.studio.backtest --strategies strategies/ --bars m1.parquet \
+        --from 2021-01-01 --to 2026-11-30 --equity 10000 --cost 0.12 --slip 0.03 --json out.json
+
+Nothing here is a second engine: bars go through the same Trader that trades the account, with
+a PaperBroker in place of MT5. The result has totals, a per-strategy split, yearly returns,
+the daily equity curve and every trade, so the app can draw it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import pathlib
+import sys
+from typing import Callable, List, Optional
+
+from ..live.broker import PaperBroker
+from ..live.engine import RiskLimits, RiskManager, RiskState, Trader
+from ..live.sleeves import Bar, Sleeve
+from .spec import SpecError, compile_spec, load_dir
+
+
+def read_history(path, server_offset: int = 7):
+    """1-minute bars as a DataFrame o/h/l/c on a naive New York index.
+
+    Takes the research parquet (already NY time), or a CSV exported from MetaTrader 5
+    (History Center / "Bars" export: <DATE> <TIME> <OPEN> <HIGH> <LOW> <CLOSE> in server time,
+    which is `server_offset` hours ahead of New York), or a plain CSV time,o,h,l,c in NY time.
+    """
+    import pandas as pd
+
+    p = pathlib.Path(path)
+    if p.suffix.lower() == ".parquet":
+        return pd.read_parquet(p)
+    head = p.read_text(encoding="utf-8", errors="replace")[:200]
+    if "<DATE>" in head:
+        df = pd.read_csv(p, sep=None, engine="python")
+        df.columns = [c.strip("<>").lower() for c in df.columns]
+        t = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str), format="mixed")
+        out = pd.DataFrame({"o": df["open"], "h": df["high"], "l": df["low"], "c": df["close"]})
+        out.index = pd.DatetimeIndex(t) - pd.Timedelta(hours=server_offset)
+        return out.sort_index()
+    df = pd.read_csv(p)
+    cols = {c.lower(): c for c in df.columns}
+    tcol = next((cols[k] for k in ("time", "t", "datetime", "date") if k in cols), df.columns[0])
+    pick = lambda *ks: df[next(cols[k] for k in ks if k in cols)]
+    out = pd.DataFrame({"o": pick("o", "open"), "h": pick("h", "high"), "l": pick("l", "low"),
+                        "c": pick("c", "close")})
+    out.index = pd.DatetimeIndex(pd.to_datetime(df[tcol]))
+    return out.sort_index()
+
+
+def load_bars(path, start=None, end=None, server_offset: int = 7) -> List[Bar]:
+    df = read_history(path, server_offset)
+    if start:
+        df = df.loc[start:]
+    if end:
+        df = df.loc[:end]
+    return [Bar(t.to_pydatetime(), float(o), float(h), float(l), float(c)) for t, o, h, l, c in
+            zip(df.index, df.o.to_numpy(), df.h.to_numpy(), df.l.to_numpy(), df.c.to_numpy())]
+
+
+def run(sleeves: List[Sleeve], bars: List[Bar], equity=10_000.0, cost=0.12, slip=0.03, spread=0.3,
+        limits: Optional[RiskLimits] = None, progress: Optional[Callable[[float], None]] = None) -> dict:
+    br = PaperBroker(equity, cost_rt=cost, slip=slip, spread=spread)
+    log: List[str] = []
+    tr = Trader(br, sleeves, RiskManager(limits or RiskLimits(), RiskState()), None, log=log.append)
+    curve, day, peak, mdd = [], None, equity, 0.0
+    n = len(bars)
+    for i, b in enumerate(bars):
+        br.set_price(b.o)
+        tr.step(b.t, br.bars(3000))
+        br.feed(b)
+        d = b.t.date()
+        if d != day:
+            day = d
+            e = br.equity()
+            curve.append((d.isoformat(), round(e, 2)))
+            peak = max(peak, e)
+            mdd = max(mdd, 1 - e / peak)
+        if progress and i % 50_000 == 0:
+            progress(i / n)
+    return summarize(br, curve, equity, mdd, bars, log)
+
+
+def summarize(br, curve, equity, mdd, bars, log) -> dict:
+    end = br.equity()
+    trades = [{"sleeve": c["sleeve"], "side": c["side"], "entry": round(c["entry"], 2),
+               "exit": round(c["exit"], 2), "lots": round(c["lots"], 2), "why": c["why"],
+               "opened": c["opened"].isoformat(), "closed": c["closed"].isoformat(),
+               "pnl": round(c["pnl"], 2)} for c in br.closed]
+    yrs = max((bars[-1].t - bars[0].t).days / 365.25, 1e-9) if bars else 1.0
+    rets = [b[1] / a[1] - 1 for a, b in zip(curve, curve[1:]) if a[1]]
+    sharpe = 0.0
+    if len(rets) > 2:
+        m = sum(rets) / len(rets)
+        sd = (sum((r - m) ** 2 for r in rets) / (len(rets) - 1)) ** 0.5
+        sharpe = m / sd * 365 ** 0.5 if sd else 0.0
+    by = {}
+    for t in trades:
+        s = by.setdefault(t["sleeve"], {"trades": 0, "wins": 0, "pnl": 0.0})
+        s["trades"] += 1
+        s["wins"] += int(t["pnl"] > 0)
+        s["pnl"] = round(s["pnl"] + t["pnl"], 2)
+    years, last = {}, equity
+    for d, e in curve:
+        y = d[:4]
+        years.setdefault(y, [last, e])
+        years[y][1] = e
+        last = e
+    wins = [t["pnl"] for t in trades if t["pnl"] > 0]
+    loss = [-t["pnl"] for t in trades if t["pnl"] < 0]
+    return {
+        "start_equity": equity, "end_equity": round(end, 2),
+        "return_pct": round((end / equity - 1) * 100, 2),
+        "cagr_pct": round(((end / equity) ** (1 / yrs) - 1) * 100, 2) if end > 0 else -100.0,
+        "max_dd_pct": round(mdd * 100, 2), "sharpe": round(sharpe, 2),
+        "trades": len(trades), "win_rate_pct": round(len(wins) / len(trades) * 100, 1) if trades else 0.0,
+        "profit_factor": round(sum(wins) / sum(loss), 2) if loss else None,
+        "by_strategy": by,
+        "by_year_pct": {y: round((b / a - 1) * 100, 2) for y, (a, b) in years.items()},
+        "risk_events": [e for e in log if "RISK" in e][:50],
+        "curve": curve, "trade_list": trades,
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--strategies", help="folder of *.json strategy files")
+    ap.add_argument("--file", action="append", default=[], help="one strategy file (repeatable)")
+    ap.add_argument("--bars", required=True, help="1-minute parquet, NY time index, columns o h l c")
+    ap.add_argument("--server-offset", type=int, default=7, help="MT5 CSV: server time minus New York")
+    ap.add_argument("--from", dest="start")
+    ap.add_argument("--to", dest="end")
+    ap.add_argument("--equity", type=float, default=10_000)
+    ap.add_argument("--cost", type=float, default=0.12, help="$/oz round trip")
+    ap.add_argument("--slip", type=float, default=0.03, help="$/oz on stop fills")
+    ap.add_argument("--spread", type=float, default=0.3, help="$/oz, for the max-spread gate")
+    ap.add_argument("--scale", type=float, default=1.0)
+    ap.add_argument("--max-dd", type=float, default=25.0)
+    ap.add_argument("--daily-loss", type=float, default=3.0)
+    ap.add_argument("--json", help="write the full result here (stdout if omitted)")
+    ap.add_argument("--progress", action="store_true", help="print 'progress 0.42' lines to stderr")
+    a = ap.parse_args(argv)
+    try:
+        sleeves = load_dir(a.strategies, a.scale) if a.strategies else []
+        for f in a.file:
+            sleeves.append(compile_spec(json.loads(pathlib.Path(f).read_text(encoding="utf-8")), a.scale))
+    except SpecError as e:
+        print(json.dumps({"error": str(e)}))
+        return 2
+    if not sleeves:
+        print(json.dumps({"error": "no enabled strategies"}))
+        return 2
+    try:
+        bars = load_bars(a.bars, a.start, a.end, a.server_offset)
+    except Exception as e:  # unreadable file: tell the app why instead of a traceback
+        print(json.dumps({"error": f"cannot read {a.bars}: {e}"}))
+        return 2
+    if not bars:
+        print(json.dumps({"error": "no bars in that date range"}))
+        return 2
+    prog = (lambda f: print(f"progress {f:.3f}", file=sys.stderr, flush=True)) if a.progress else None
+    res = run(sleeves, bars, a.equity, a.cost, a.slip, a.spread,
+              RiskLimits(max_dd_pct=a.max_dd, daily_loss_pct=a.daily_loss), prog)
+    res["from"], res["to"] = bars[0].t.isoformat(), bars[-1].t.isoformat()
+    out = json.dumps(res)
+    if a.json:
+        pathlib.Path(a.json).write_text(out, encoding="utf-8")
+        print(json.dumps({k: v for k, v in res.items() if k not in ("curve", "trade_list")}, indent=1))
+    else:
+        print(out)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
