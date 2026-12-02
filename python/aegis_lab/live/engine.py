@@ -21,7 +21,9 @@ from .sleeves import Intent, Sleeve, SleeveState, session_of
 @dataclass
 class RiskLimits:
     daily_loss_pct: float = 3.0  # flatten and stop for the rest of the session
-    max_dd_pct: float = 15.0  # from peak equity: flatten and stop until a person resets
+    max_dd_pct: float = 25.0  # from peak equity: flatten and stop until a person resets
+    # before that, smaller size: (drawdown %, size multiplier), checked from the deepest
+    dd_ladder: tuple = ((10.0, 0.5), (15.0, 0.25))
     max_spread: float = 1.5  # $/oz: no new entries while the spread is wider
     max_lots: float = 5.0  # all open and pending volume together
     asia_stop_pct: float = 2.0  # disaster stop on the stopless Asia position
@@ -64,6 +66,14 @@ class RiskManager:
         if spread > self.lim.max_spread:
             return f"spread {spread:.2f} > {self.lim.max_spread}"
         return None
+
+    def size_mult(self, equity: float) -> float:
+        dd = (1 - equity / self.st.peak) * 100 if self.st.peak else 0.0
+        m = 1.0
+        for level, mult in sorted(self.lim.dd_ladder):
+            if dd >= level:
+                m = mult
+        return m
 
     def cap_lots(self, lots: float, open_lots: float) -> float:
         return max(0.0, min(lots, self.lim.max_lots - open_lots))
@@ -125,6 +135,13 @@ class Trader:
             self.flatten(now)
         self._manage(now)
         price = self.b.price()
+        session = session_of(now)
+        for s in self.sleeves:
+            st = s.state
+            if st.session and st.session != session and st.placed and not st.closed:
+                # the session ended before the sleeve's exit time (early close, holiday, outage)
+                st.closed = True
+                self._apply(now, Intent("close", s.name, reason="session ended before exit time"))
         for s in self.sleeves:
             for it in s.step(now, bars, price):
                 self._apply(now, it)
@@ -167,9 +184,12 @@ class Trader:
             self._say(now, f"{it.sleeve}: skip entry, {block}")
             return
         eq = self.b.equity()
+        mult = self.risk.size_mult(eq)
+        if mult < 1:
+            self._say(now, f"{it.sleeve}: size x{mult} (drawdown ladder)")
         if it.kind == "market":
             px = self.b.price()
-            lots = self._lots(self.risk.cap_lots(it.notional_x * eq / (px * OZ_PER_LOT), self._open_lots()))
+            lots = self._lots(self.risk.cap_lots(mult * it.notional_x * eq / (px * OZ_PER_LOT), self._open_lots()))
             if lots <= 0:
                 return
             sl = px * (1 - it.side * self.risk.lim.asia_stop_pct / 100)
@@ -186,7 +206,7 @@ class Trader:
         if risk_oz <= 0:
             return
         pct = min(it.risk_pct, self.risk.lim.max_risk_pct)
-        want = pct / 100 * eq / (risk_oz * OZ_PER_LOT)
+        want = mult * pct / 100 * eq / (risk_oz * OZ_PER_LOT)
         lots = self._lots(self.risk.cap_lots(want, self._open_lots()) / 1.0)
         if lots <= 0:
             self._say(now, f"{it.sleeve}: size below one lot step, skipped")

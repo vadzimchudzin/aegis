@@ -17,8 +17,10 @@ When one OCO leg fills, the other is cancelled, and stop and target are reset fr
 
 **Risk manager.** It has the last word:
 - daily loss over 3%: close everything, no new trades until the next session;
-- drawdown over 15% from peak equity: close everything and stay stopped until a person deletes
-  the `halted` value in the state file;
+- drawdown from peak equity: half size from 10%, quarter size from 15%; at 25% close everything
+  and stay stopped until a person deletes the `halted` value in the state file;
+- a session that ends before a sleeve's exit time (holiday early close, data outage): its orders
+  are cancelled and its positions closed at the first bar of the next session;
 - spread over $1.50: no new entries;
 - at most 5 lots open and pending, at most 1% risk on one trade, a 2% disaster stop on Asia.
 
@@ -51,3 +53,30 @@ python -m aegis_lab.live --broker mt5 --login 12345678 --server RoboForex-Demo -
 
 Run it as a service (Task Scheduler "at startup", restart on failure). Replay any period:
 `python -m aegis_lab.live --broker paper --replay bars.parquet --start 2026-01-01`.
+
+## Stress tests
+
+`python -m aegis_lab.live.stress --bars m1.parquet --start 2020-12-01 --equity 50000` replays the
+real trader under worse conditions. Results Dec 2020 - Nov 2026, $50,000, costs scaled to the price
+of the day (quoted at gold $4,150):
+
+| Scenario | %/yr | Sharpe | max DD |
+|---|---|---|---|
+| RoboForex $0.12/oz round trip | +15.4 | 1.34 | 13.9% |
+| cost $0.56 (Dukascopy median spread) | -0.3 | 0.00 | 17.7% |
+| cost $0.80, slip $0.10 | -2.7 | -0.48 | 21.8% |
+| rollover spread $3 + 2% of minutes at $5 | +5.3 | 0.62 | 14.6% |
+| stop fills one minute late | +11.2 | 1.03 | 14.3% |
+| 5% of bars missing | +16.7 | 1.43 | 13.5% |
+| restart every 6 hours | +15.4 | 1.34 | 13.9% (identical: no doubled orders) |
+| old rule: stop for good at 15% DD | +3.7 | 0.52 | stopped in Aug 2023 |
+| size x2 / x3 | +17.7 / +18.0 | 1.05 / 0.94 | 18.0% / 23.0% |
+
+Cost sweep without any risk stop: $0 +21.7%/yr, $0.12 +17.6, $0.25 +13.6, $0.40 +8.7,
+$0.56 +3.7, $0.80 -1.8. Break-even is about $0.75/oz round trip: the edge lives only on a
+low-cost account. A -8% one-minute gap with the Asia long open loses 6.3% of equity (the stop
+cannot help in a gap); the risk manager then flattens. Monte Carlo of the trade order at $0.12:
+median max DD 15%, 95th percentile 28%, chance of a loss over six years 0.1%.
+
+The 1-minute history has holes (Mar 21-31, Apr 4-30, Jun 13-30 and Jul 11 - Sep 17 2025), so
+2025 results cover about 8 of 12 months.

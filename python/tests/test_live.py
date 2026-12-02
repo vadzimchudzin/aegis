@@ -89,6 +89,23 @@ class TraderTest(unittest.TestCase):
             run(tr2, br, flat_bars(day + dt.timedelta(minutes=47), 3, rng=0.1))
             self.assertEqual(len(br.orders()), 2)  # no second pair after the restart
 
+    def test_early_close_cancels_orders_and_closes_positions(self):
+        br, tr = self.make([self.orb()])
+        day = dt.datetime(2026, 3, 3, 9, 0)
+        bars = flat_bars(day, 45) + flat_bars(day + dt.timedelta(minutes=45), 2, rng=0.1)
+        run(tr, br, bars)
+        self.assertEqual(len(br.orders()), 2)
+        # data stops at 9:47 (holiday early close); the next bar is the next session
+        run(tr, br, flat_bars(dt.datetime(2026, 3, 3, 18, 0), 2, rng=0.1))
+        self.assertEqual(br.orders(), [])
+        self.assertEqual(br.positions(), [])
+
+    def test_drawdown_ladder_shrinks_size(self):
+        rm = RiskManager(RiskLimits(), RiskState(peak=100_000))
+        self.assertEqual(rm.size_mult(95_000), 1.0)
+        self.assertEqual(rm.size_mult(88_000), 0.5)
+        self.assertEqual(rm.size_mult(84_000), 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

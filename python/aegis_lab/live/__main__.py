@@ -79,7 +79,7 @@ def main() -> None:
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--server-offset", type=int, default=7, help="broker server time minus New York")
     ap.add_argument("--daily-loss", type=float, default=3.0)
-    ap.add_argument("--max-dd", type=float, default=15.0)
+    ap.add_argument("--max-dd", type=float, default=25.0)
     ap.add_argument("--max-spread", type=float, default=1.5)
     ap.add_argument("--max-lots", type=float, default=5.0)
     a = ap.parse_args()
