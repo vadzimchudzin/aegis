@@ -128,6 +128,7 @@ def main() -> None:
     ap.add_argument("--status", help="write a status JSON here every minute (for the app)")
     ap.add_argument("--control", help="read pause / flatten / reset commands from this JSON")
     ap.add_argument("--strategies", help="folder of strategy files (default: the five built-in sleeves)")
+    ap.add_argument("--shadow", help="folder of candidate strategies to forward-test on live bars, no orders")
     ap.add_argument("--allow-real", action="store_true", help="trade on a real (non-demo) account")
     a = ap.parse_args()
     lim = RiskLimits(daily_loss_pct=a.daily_loss, max_dd_pct=a.max_dd, max_spread=a.max_spread,
@@ -170,6 +171,11 @@ def main() -> None:
     control = pathlib.Path(a.control) if a.control else None
     extra = {"account": int(acc.login), "server": acc.server, "demo": demo, "scale": a.scale,
              "currency": acc.currency, "pid": os.getpid(), "problems": []}
+    shadow = None
+    if a.shadow:
+        from .shadow import Shadow
+
+        shadow = Shadow(a.shadow, br.equity(), log=lambda s: print(s, flush=True))
     clock = br.check_clock()
     if clock:
         extra["problems"].append(clock)
@@ -186,8 +192,15 @@ def main() -> None:
             try:
                 if not mt5.terminal_info() or not getattr(mt5.terminal_info(), "connected", True):
                     raise ConnectionError("terminal not connected to the broker")
-                tr.step(now, br.bars(3000))
+                bars = br.bars(3000)
+                tr.step(now, bars)
                 fails = 0
+                if shadow:
+                    try:
+                        shadow.step(now, bars)
+                        extra["shadow"] = shadow.status()
+                    except Exception as e:  # the forward test must never stop trading
+                        print(f"{now} shadow failed: {e!r}", flush=True)
                 extra["problems"] = [p for p in extra["problems"] if not p.startswith("step")]
                 if now.hour == 17 and now.minute == 5:
                     post_report(tr.report(now))
@@ -205,6 +218,8 @@ def main() -> None:
                 write_status(status, tr, extra)
         if getattr(tr, "stop_requested", False):
             tr.save()
+            if shadow:
+                shadow.save()
             extra["stopped"] = True
             if status:
                 write_status(status, tr, extra)

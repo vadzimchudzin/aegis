@@ -47,14 +47,22 @@ class Memory:
     def days(self) -> List[dict]:
         return self._read(self.days_file)
 
-    def observe(self, status: dict) -> List[dict]:
-        """Take one status snapshot; return the trades that are new to memory."""
+    def observe(self, status: dict, context=None) -> List[dict]:
+        """Take one status snapshot; return the trades that are new to memory. `context()` may add
+        what was known when the trade closed (the stalkers' crowd index), stored with the trade."""
         new = []
         for t in status.get("trades") or []:
             key = t.get("id")
             if key is None or key in self._ids or t.get("pnl") is None:
                 continue
             self._ids.add(key)
+            if context:
+                try:
+                    mood = context()
+                    if mood:
+                        t = dict(t, mood=mood)
+                except Exception:
+                    pass
             new.append(t)
         if new:
             with self.trades_file.open("a", encoding="utf-8") as f:
