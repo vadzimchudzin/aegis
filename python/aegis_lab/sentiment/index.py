@@ -111,6 +111,16 @@ def _retail(store: Store, at: dt.datetime) -> dict:
     }
 
 
+def _stalkers(store: Store, at: dt.datetime) -> dict:
+    """Mean impact on gold (-2..+2) the model-driven stalkers gave to the last 24 h of stories."""
+    since = at - dt.timedelta(hours=24)
+    rows = [r for r in store.read("stalker", until=at) if parse_iso(r["seen_at"]) > since]
+    if not rows:
+        return {}
+    return {"stalker_stories_24h": len(rows),
+            "stalker_impact_24h": round(sum(float(r["impact"]) for r in rows) / len(rows), 3)}
+
+
 def _crowded(row: dict) -> list[str]:
     flags = []
     retail = row.get("retail_long_share")
@@ -128,7 +138,7 @@ def _crowded(row: dict) -> list[str]:
 
 def build_index(store: Store, at: dt.datetime) -> dict:
     row: dict = {"at": iso(at)}
-    for part in (_cot, _fed, _news, _retail):
+    for part in (_cot, _fed, _news, _retail, _stalkers):
         row.update(part(store, at))
     row["crowded"] = _crowded(row)
     return row
