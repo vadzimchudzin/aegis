@@ -48,6 +48,35 @@ MAX_CLOCK_CORRECTION_MS = 6 * 3600 * 1000
 # (terminal restarted, closed, updated or the computer slept). The terminal keeps running,
 # so a fresh initialize() with the same login restores the link without user action.
 IPC_ERRORS = {-10001, -10002, -10003, -10004, -10005}
+
+# Spread research: the New York minutes where the strategy catalog enters or exits
+# (docs/research/catalog_bt.md). The broker's own tick history gives the real cost at each one.
+SPREAD_MINUTES = ("18:00", "18:05", "18:30", "19:00", "20:00", "01:00", "02:00", "03:00", "03:30",
+                  "08:30", "09:30", "09:45", "10:00", "13:55", "14:00", "16:00", "16:30", "16:55")
+SPREAD_LOG_INTERVAL_MS = 60_000
+
+
+def _first_sunday(year, month):
+    d = datetime(year, month, 1, tzinfo=timezone.utc)
+    return d + timedelta(days=(6 - d.weekday()) % 7)
+
+
+def ny_offset_hours(utc_dt):
+    """New York UTC offset (-4 in daylight time, -5 otherwise), US rules since 2007.
+    Written out so Windows needs no tzdata package."""
+    y = utc_dt.year
+    start = _first_sunday(y, 3) + timedelta(days=7, hours=7)   # 2nd Sunday of March, 02:00 EST
+    end = _first_sunday(y, 11) + timedelta(hours=6)            # 1st Sunday of November, 02:00 EDT
+    return -4 if start <= utc_dt < end else -5
+
+
+def _quantile(sorted_values, q):
+    if not sorted_values:
+        return None
+    pos = q * (len(sorted_values) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (pos - lo)
 RECOVERY_INTERVAL_S = 3.0
 
 
@@ -67,6 +96,7 @@ class Bridge:
         self._login = None
         self._recovery = {"attempts": 0, "recovered": 0, "last_at_ms": 0, "last_error": "", "last_ok_at_ms": 0}
         self._last_attempt = 0.0
+        self._spread_log_at = 0
 
     def _now_ms(self):
         """Unix milliseconds of the app clock (computer clock plus a measured correction)."""
@@ -517,6 +547,7 @@ class Bridge:
             ticks.sort(key=lambda item: item["time_ms"])
             ticks = ticks[-MAX_TICKS:]
 
+        self._log_spread(quote)
         book = None
         try:
             book = self.order_book({})
@@ -532,6 +563,99 @@ class Bridge:
             "book_note": book_note,
             "volume_kind": "mt5_ticks_not_exchange_tape",
         }
+
+    def _spread_log_path(self, utc_dt):
+        root = Path(os.environ.get("AEGIS_SPREAD_LOG_DIR", Path.home() / ".aegis" / "spread-log"))
+        return root / f"{self.symbol}-{utc_dt:%Y-%m}.csv"
+
+    def _log_spread(self, quote):
+        """Append one live spread sample a minute to ~/.aegis/spread-log. Never fails a request."""
+        if quote["time_ms"] - self._spread_log_at < SPREAD_LOG_INTERVAL_MS:
+            return
+        self._spread_log_at = quote["time_ms"]
+        try:
+            utc = datetime.fromtimestamp(quote["time_ms"] / 1000, timezone.utc)
+            ny = utc + timedelta(hours=ny_offset_hours(utc))
+            path = self._spread_log_path(utc)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            new = not path.exists()
+            with path.open("a", encoding="utf-8") as stream:
+                if new:
+                    stream.write("utc,ny,bid,ask,spread\n")
+                stream.write(f"{utc:%Y-%m-%dT%H:%M:%S},{ny:%Y-%m-%dT%H:%M:%S},{quote['bid']},{quote['ask']},"
+                             f"{quote['ask'] - quote['bid']:.5f}\n")
+        except OSError as exc:
+            print(f"mt5 bridge: spread log unavailable ({type(exc).__name__})", file=sys.stderr)
+
+    def spread_profile(self, req):
+        """Real broker spread at fixed New York minutes over the last N weekdays, read from the
+        terminal's own tick history. Read-only. Each day/minute cell is the mean spread of the ticks
+        inside that minute; the reply gives median, mean, 90th percentile and max across days."""
+        if not self.symbol:
+            raise BridgeError("not connected")
+        days = req.get("days", 20)
+        minutes = req.get("minutes", list(SPREAD_MINUTES))
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 60:
+            raise BridgeError("days must be an integer 1..60")
+        if not isinstance(minutes, list) or not 1 <= len(minutes) <= 48:
+            raise BridgeError("minutes must be a list of 1..48 \"HH:MM\" New York times")
+        parsed = []
+        for item in minutes:
+            m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", item) if isinstance(item, str) else None
+            if m is None:
+                raise BridgeError(f"bad New York minute: {item!r}")
+            parsed.append((item, int(m.group(1)), int(m.group(2))))
+        mt5 = self.mt5()
+        self._connected(mt5)
+        copy_range = getattr(mt5, "copy_ticks_range", None)
+        if copy_range is None:
+            raise BridgeError("MT5 tick history API unavailable")
+        now = datetime.fromtimestamp(self._now_ms() / 1000, timezone.utc)
+        cells = {label: [] for label, _, _ in parsed}
+        point = None
+        info = mt5.symbol_info(self.symbol)
+        if info is not None and getattr(info, "point", None):
+            point = float(info.point)
+        day = (now + timedelta(hours=ny_offset_hours(now))).date()
+        seen_days = 0
+        guard = 0
+        while seen_days < days and guard < days * 2 + 10:
+            guard += 1
+            day -= timedelta(days=1)
+            if day.weekday() >= 5:
+                continue
+            seen_days += 1
+            for label, hh, mm in parsed:
+                # 17:00-23:59 New York belongs to the evening before the trading day.
+                ny_date = day - timedelta(days=1) if hh >= 17 else day
+                naive = datetime(ny_date.year, ny_date.month, ny_date.day, hh, mm, tzinfo=timezone.utc)
+                utc = naive - timedelta(hours=ny_offset_hours(naive + timedelta(hours=5)))
+                if utc >= now:
+                    continue
+                raw_from = utc + timedelta(seconds=self.offset)
+                try:
+                    rows = copy_range(self.symbol, raw_from, raw_from + timedelta(seconds=60), mt5.COPY_TICKS_ALL)
+                except Exception:  # noqa: BLE001 - one missing minute must not fail the report
+                    rows = None
+                spreads = []
+                for row in rows if rows is not None else ():
+                    try:
+                        data = row if isinstance(row, dict) else dict(zip(row.dtype.names, row))
+                        bid, ask = float(data["bid"]), float(data["ask"])
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        continue
+                    if math.isfinite(bid) and math.isfinite(ask) and 0 < bid <= ask:
+                        spreads.append(ask - bid)
+                if spreads:
+                    cells[label].append(sum(spreads) / len(spreads))
+        rows = []
+        for label, _, _ in parsed:
+            values = sorted(cells[label])
+            rows.append({"ny": label, "days": len(values),
+                         "median": _quantile(values, 0.5), "mean": sum(values) / len(values) if values else None,
+                         "p90": _quantile(values, 0.9), "max": values[-1] if values else None})
+        return {"symbol": self.symbol, "weekdays": seen_days, "point": point,
+                "observed_at_ms": self._now_ms(), "unit": "price (USD per oz)", "rows": rows}
 
     def _ledger(self):
         if self._ledger_path is None:
@@ -1305,6 +1429,7 @@ def serve(bridge, stdin, stdout):
         "order_book": bridge.order_book,
         "market_snapshot": bridge.market_snapshot,
         "history_ticks": bridge.history_ticks,
+        "spread_profile": bridge.spread_profile,
         "trading_state": bridge.trading_state,
         "place_order": bridge.place_order,
         "close_position": bridge.close_position,
