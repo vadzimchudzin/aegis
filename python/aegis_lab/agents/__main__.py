@@ -67,7 +67,7 @@ def main(argv=None) -> int:
 
     def restart(reason):
         p = pathlib.Path(cfg.get("restart") or status.with_name("aegis-restart.json"))
-        p.write_text(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "reason": reason}))
+        p.write_text(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "reason": reason}), encoding="utf-8")
         log("restart requested: " + reason)
 
     op = Operator(status, control, allowed, memory, chat, log=log)
@@ -132,7 +132,7 @@ def main(argv=None) -> int:
             st = memory.stats()
             d["memory_stats"] = {"trades": st["trades"], "pnl": st["pnl"], "by_strategy": st["by_strategy"]}
         tmp = agent_status.with_suffix(".tmp")
-        tmp.write_text(json.dumps(d, ensure_ascii=False))
+        tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
         tmp.replace(agent_status)
 
     def telegram_loop():

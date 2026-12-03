@@ -58,7 +58,7 @@ def main() -> None:
         if q:
             out["metrics"][c] = q
     dest = ROOT / "crates/aegis-core/src/bounce/research.json"
-    dest.write_text(json.dumps(out, indent=1))
+    dest.write_text(json.dumps(out, indent=1), encoding="utf-8")
     print(f"touches {len(t)}  base win {y.mean():.3f}  -> {dest}")
     for c, q in sorted(out["metrics"].items(), key=lambda kv: -kv[1]["spread"]):
         cells = "  ".join(f"{b['win']:.2f}@{b['lo']:.3g}..{b['hi']:.3g}" for b in q["bins"])

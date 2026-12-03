@@ -210,7 +210,7 @@ class AiSetupRegressionTests(unittest.TestCase):
                     "pid": os.getpid(), "args": sys.argv[1:],
                     "models": str(store), "host": os.environ["OLLAMA_HOST"],
                     "no_cloud": os.environ["OLLAMA_NO_CLOUD"],
-                }))
+                }), encoding="utf-8")
                 ready = False
 
                 class Handler(BaseHTTPRequestHandler):
@@ -244,7 +244,7 @@ class AiSetupRegressionTests(unittest.TestCase):
                  mock.patch.object(ai_setup, "API_ROOT", f"http://{host}"), \
                  mock.patch.object(ai_setup, "_emit") as emit:
                 ai_setup.setup(tmp_path)
-            launch = json.loads((tmp_path / "launch.json").read_text())
+            launch = json.loads((tmp_path / "launch.json").read_text(encoding="utf-8"))
             assert launch["args"] == ["serve"]
             assert launch["models"] == str((tmp_path / "models").resolve())
             assert launch["host"] == host

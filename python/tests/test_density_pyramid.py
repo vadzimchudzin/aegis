@@ -200,15 +200,15 @@ class RefillTests(unittest.TestCase):
                            '--days', 'synthetic', '--out', str(out)]
                 if require:
                     command.append('--require-refill')
-                subprocess.run(command, check=True, capture_output=True, text=True)
-                config = json.loads((out/'frozen_config.json').read_text())
-                daily = json.loads((out/'daily.jsonl').read_text())
+                subprocess.run(command, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+                config = json.loads((out/'frozen_config.json').read_text(encoding="utf-8"))
+                daily = json.loads((out/'daily.jsonl').read_text(encoding="utf-8"))
                 self.assertEqual(config['require_refill'], require)
                 self.assertEqual(config['refill_window_seconds'], 120)
                 self.assertEqual(config['target_distances_usd'], [.5, 1., 1.5])
                 self.assertEqual(daily['event_counts']['refill_gate_fail'], 0)
                 self.assertEqual(daily['event_counts']['refill_exact_price_hits'], 0)
-                self.assertEqual((out/'episodes.jsonl').read_text(), '')
+                self.assertEqual((out/'episodes.jsonl').read_text(encoding="utf-8"), '')
 
     def test_nonfinite_and_negative_volumes_rejected(self):
         for volume in (float('nan'), float('inf'), -1):

@@ -73,7 +73,7 @@ class _One:
         r["spec"] = self.spec
         r["closed_raw"] = [dict(c, opened=_iso(c["opened"]), closed=_iso(c["closed"])) for c in self.br.closed]
         tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(r, default=str))
+        tmp.write_text(json.dumps(r, default=str), encoding="utf-8")
         tmp.replace(self.file)
 
 

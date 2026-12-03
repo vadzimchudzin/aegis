@@ -76,7 +76,7 @@ class SpreadLogTest(unittest.TestCase):
                 b._log_spread({"time_ms": now + dt, "bid": 4000.0, "ask": 4000.25})
             files = list(Path(tmp).glob("XAUUSD-*.csv"))
             self.assertEqual(len(files), 1)
-            lines = files[0].read_text().splitlines()
+            lines = files[0].read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[0], "utc,ny,bid,ask,spread")
             self.assertEqual(len(lines), 3)
             self.assertTrue(lines[1].endswith(",0.25000"))

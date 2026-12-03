@@ -116,7 +116,7 @@ class Trader:
     def _load(self):
         if not self.path or not self.path.exists():
             return
-        d = json.loads(self.path.read_text())
+        d = json.loads(self.path.read_text(encoding="utf-8"))
         self.risk.st = RiskState(**d.get("risk", {}))
         bk = d.get("book", {})
         self.book = Book(bk.get("pending", {}), bk.get("plan", {}), bk.get("managed", {}),
@@ -136,7 +136,7 @@ class Trader:
             x["session"] = x["session"].isoformat() if x["session"] else None
             sl[s.name] = x
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"risk": asdict(self.risk.st), "book": asdict(self.book), "sleeves": sl}))
+        tmp.write_text(json.dumps({"risk": asdict(self.risk.st), "book": asdict(self.book), "sleeves": sl}), encoding="utf-8")
         tmp.replace(self.path)
 
     def _say(self, now, msg):

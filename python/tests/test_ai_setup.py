@@ -139,7 +139,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             binary = Path(tmp) / "runtime" / "bin" / "ollama"
             binary.parent.mkdir(parents=True)
-            binary.write_text("binary")
+            binary.write_text("binary", encoding="utf-8")
             binary.chmod(0o700)
             with mock.patch.object(ai_setup.shutil, "which", return_value="/usr/bin/ollama"):
                 self.assertEqual(ai_setup.runtime_binary(tmp), str(binary))
@@ -191,7 +191,7 @@ class RuntimeTests(unittest.TestCase):
     def test_preinstalled_ollama_is_exposed_at_primary_runtime_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             system_binary = Path(tmp) / "system-ollama"
-            system_binary.write_text("binary")
+            system_binary.write_text("binary", encoding="utf-8")
             system_binary.chmod(0o700)
             root = Path(tmp) / "ai-runtime"
             root.mkdir()

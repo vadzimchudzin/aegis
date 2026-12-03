@@ -59,7 +59,7 @@ class Lab:
 
     def _save(self):
         tmp = self.dir / (STATE + ".tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1))
+        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.dir / STATE)
 
     def live_files(self) -> Dict[str, pathlib.Path]:
@@ -110,12 +110,12 @@ class Lab:
                 r = self._research(spec, bars, chat=self.chat, memory_md=mem, cost=self.cost, demo_sessions=self.sessions,
                                    progress=self._prog, should_stop=lambda: self._stop)
                 stamp = self.now().strftime("%Y%m%d-%H%M")
-                (self.dir / f"{name}-{stamp}.json").write_text(json.dumps(r, ensure_ascii=False, indent=1))
+                (self.dir / f"{name}-{stamp}.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
                 from .research import describe
 
                 text = describe(r)
                 if r["passed"]:
-                    (self.shadow / f"{name}.json").write_text(json.dumps(r["candidate"], ensure_ascii=False, indent=2))
+                    (self.shadow / f"{name}.json").write_text(json.dumps(r["candidate"], ensure_ascii=False, indent=2), encoding="utf-8")
                     self.state["candidates"][name] = {"stage": "shadow", "since": self.now().isoformat(),
                                                       "pick": r["pick"], "report": f"{name}-{stamp}.json",
                                                       "expect": r["expect"], "base_expect": r["base_expect"]}
