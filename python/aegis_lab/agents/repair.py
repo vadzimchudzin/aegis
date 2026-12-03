@@ -172,8 +172,12 @@ class Repair:
         r = subprocess.run(["git", "apply", str(self.proposal)], cwd=self.source_root, capture_output=True, text=True)
         if r.returncode:
             return "Не применилось: " + r.stderr[:500]
-        subprocess.run(["git", "commit", "-qam", f"repair agent: {self.proposal.parent.name}"], cwd=self.source_root,
-                       capture_output=True)
+        # A VPS often has no git identity; without one the commit fails and the fix sits uncommitted.
+        c = subprocess.run(["git", "-c", "user.name=Aegis repair agent", "-c", "user.email=repair@aegis.local",
+                            "commit", "-qam", f"repair agent: {self.proposal.parent.name}"], cwd=self.source_root,
+                           capture_output=True, text=True)
         self.proposal = None
         self.restart("repair: patch applied")
+        if c.returncode:
+            return "Исправление применено, но не закоммичено (" + (c.stderr or c.stdout).strip()[:200] + "). Автотрейдер перезапускается."
         return "Исправление применено и закоммичено, автотрейдер перезапускается."
