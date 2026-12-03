@@ -1,0 +1,80 @@
+// The Aegis backend for the desktop shell: the autotrader, the strategy studio and the agents.
+// Each one is a separate Python process attached to the already-authorized MT5 terminal, so trading
+// keeps going while the window is closed; the shell only starts, watches and commands them.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAegisTrader, traderPath } from './aegis-trader.js';
+import { createAegisStudio } from './aegis-studio.js';
+import { createAegisAgents } from './aegis-agents.js';
+
+const HISTORY_FILTERS = [{ name: 'Минутки (CSV из MT5, parquet)', extensions: ['csv', 'txt', 'parquet'] }];
+
+export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow, allowed, log }) {
+  // Packaged: the PyInstaller build of desktop/aegis_trader.py. From a checkout: the repo's own
+  // python/aegis_lab through the same entry point (AEGIS_PYTHON overrides py.exe -3.10).
+  const repoPython = fileURLToPath(new URL('../../python/', import.meta.url));
+  const entry = fileURLToPath(new URL('../aegis_trader.py', import.meta.url));
+  const aegisDir = app.isPackaged ? process.resourcesPath : repoPython;
+  const command = app.isPackaged ? traderPath(process.resourcesPath) : (process.env.AEGIS_PYTHON || 'py.exe');
+  const devArgs = () => (app.isPackaged ? [] : [...(process.env.AEGIS_PYTHON ? [] : ['-3.10']), entry]);
+  const studio = createAegisStudio({
+    command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath,
+    defaultsDir: app.isPackaged ? path.join(process.resourcesPath, 'aegis-strategies') : fileURLToPath(new URL('../../strategies/', import.meta.url)),
+    log: message => log('studio', message)
+  });
+  const trader = createAegisTrader({
+    command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath,
+    strategiesDir: studio.dir, shadowDir: path.join(userDataPath, 'shadow'),
+    log: message => log('aegis', message)
+  });
+  const secure = safeStorage.isEncryptionAvailable();
+  const agents = createAegisAgents({
+    command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath,
+    trader, strategiesDir: studio.dir, shadowDir: path.join(userDataPath, 'shadow'),
+    encrypt: text => (secure ? `enc:${safeStorage.encryptString(text).toString('base64')}` : text),
+    decrypt: text => (text.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(text.slice(4), 'base64')) : text),
+    log: message => log('agents', message)
+  });
+
+  const handle = (name, callback) => ipcMain.handle(`aegis:${name}`, (event, value) => {
+    if (!allowed(event)) throw new Error('Запрос к Aegis отклонён.');
+    return callback(value && typeof value === 'object' ? value : {});
+  });
+  const pickFile = async title => {
+    const r = await dialog.showOpenDialog(getWindow(), { title, properties: ['openFile'], filters: HISTORY_FILTERS });
+    return r.canceled ? null : r.filePaths[0];
+  };
+
+  handle('state', () => trader.state());
+  handle('start', options => trader.start(options));
+  handle('stop', () => trader.stop());
+  handle('pause', ({ paused }) => trader.pause(paused === true));
+  handle('flatten', () => trader.flatten());
+  handle('reset-halt', () => trader.resetHalt());
+  handle('studio-list', () => studio.list());
+  handle('studio-save', value => studio.save(value));
+  handle('studio-remove', value => studio.remove(value));
+  handle('studio-backtest', value => studio.backtest(value));
+  handle('studio-progress', () => studio.progress());
+  handle('studio-last', () => studio.last());
+  handle('studio-cancel', () => studio.cancel());
+  handle('studio-pick-history', () => pickFile('История XAUUSD M1'));
+  handle('agents-state', () => agents.state());
+  handle('agents-update', value => agents.update(value));
+  handle('agents-start', () => agents.start());
+  handle('agents-stop', () => agents.stop());
+  handle('agents-research', value => agents.research(value.names));
+  handle('agents-swarm-now', () => agents.swarmNow());
+  handle('agents-swarm-toggle', value => agents.swarmToggle(value?.on === true));
+  handle('agents-check-feeds', value => agents.checkFeeds(typeof value?.text === 'string' ? value.text : undefined));
+  handle('agents-pick-history', () => pickFile('История XAUUSD M1 для исследователя'));
+  handle('agents-pick-folder', async () => {
+    const r = await dialog.showOpenDialog(getWindow(), { title: 'Папка памяти сделок', properties: ['openDirectory', 'createDirectory'] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+
+  try { trader.resume(); } catch (error) { log('aegis', `resume failed: ${error?.message || error}`); }
+  try { agents.resume(); } catch (error) { log('agents', `resume failed: ${error?.message || error}`); }
+  app.on('will-quit', () => agents.shutdown());
+  return { trader, studio, agents };
+}
