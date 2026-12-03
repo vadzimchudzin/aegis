@@ -138,6 +138,9 @@ def summarize(br, curve, equity, mdd, bars, log) -> dict:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252; logs carry Cyrillic and emoji
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--strategies", help="folder of *.json strategy files")
     ap.add_argument("--file", action="append", default=[], help="one strategy file (repeatable)")

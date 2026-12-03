@@ -65,6 +65,9 @@ def backfill_cot(store: Store, since: str) -> int:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252; logs carry Cyrillic and emoji
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="python -m aegis_lab.sentiment")
     parser.add_argument("command", choices=["collect", "index", "backfill-cot"])
     parser.add_argument("--out", default="data/sentiment", help="record folder")

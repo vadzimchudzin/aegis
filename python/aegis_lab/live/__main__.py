@@ -11,6 +11,7 @@ Environment: AEGIS_REPORT_WEBHOOK, if set, receives the daily report as JSON {"t
 
 from __future__ import annotations
 
+import sys
 import argparse
 import datetime as dt
 import json
@@ -109,6 +110,9 @@ def replay(trader: Trader, broker: PaperBroker, bars, report_every_day=False):
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252; logs carry Cyrillic and emoji
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--broker", choices=["mt5", "paper"], default="paper")
     ap.add_argument("--replay")
