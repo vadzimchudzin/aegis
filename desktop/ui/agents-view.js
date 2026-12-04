@@ -24,13 +24,34 @@ export function agentsView(st) {
   const problems = [st?.problem, ...(a.faults || []).map(f => `Сбой: ${f.text}`), a.proposal ? 'Есть исправление кода, ждёт /apply в Telegram.' : '']
     .filter(Boolean);
   return { stats, memory, problems, log: (a.log || []).slice(-30).reverse(), running: Boolean(st?.running),
-    lab: labRows(a.lab), labBusy: a.lab?.busy ? a.lab.progress || 'идёт' : '', mood: moodText(a.mood) };
+    lab: labRows(a.lab), labBusy: a.lab?.busy ? a.lab.progress || 'идёт' : '', mood: moodText(a.mood),
+    review: reviewView(a.review, live) };
 }
 
 function hindsightStat(s, h) {
   if (!s.hindsightUrl) return ['Долгая память', 'не подключена', ''];
   if (!h || h.ok == null) return ['Долгая память', 'ждёт первой записи', ''];
   return h.ok ? ['Долгая память', `${h.retained} записей`, 'up'] : ['Долгая память', 'сервер не отвечает', 'down'];
+}
+
+const pct = x => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1)}%`;
+
+// The memory review: conclusions, findings and proposals with their quick backtest.
+export function reviewView(r, live = true) {
+  if (!r) return { busy: '', at: '', note: 'Анализ памяти работает, когда запущены агенты и указана папка памяти.', findings: [], proposals: [], conclusions: '', canRun: false };
+  const at = r.at ? new Date(r.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  const note = r.error ? `Не удалось: ${r.error}`
+    : r.at ? `${at}, ${r.trades} сделок${r.thin?.length ? `. Мало данных: ${r.thin.join(', ')}` : ''}` : 'Анализа ещё не было.';
+  const proposals = (r.proposals || []).map(p => {
+    const c = p.check || {};
+    const bt = c.new && c.base
+      ? `бэктест ${pct(c.base.return_pct)} → ${pct(c.new.return_pct)}, просадка ${c.base.max_dd_pct.toFixed(1)}% → ${c.new.max_dd_pct.toFixed(1)}%`
+      : c.error ? `бэктест не прошёл: ${c.error}` : 'без бэктеста: нет файла истории';
+    const tone = c.new && c.base ? (c.new.return_pct > c.base.return_pct && c.new.max_dd_pct <= c.base.max_dd_pct * 1.25 + 0.5 ? 'up' : 'down') : '';
+    return { id: p.id, name: p.strategy, change: p.change, why: p.why || '', source: p.source, bt, tone };
+  });
+  return { busy: r.busy ? r.progress || 'идёт' : '', at, note, conclusions: r.conclusions || '',
+    findings: (r.findings || []).map(f => ({ text: f.text, tone: f.tone })), proposals, canRun: live && !r.busy };
 }
 
 const STAGES = { shadow: ['проверка вживую', ''], ready: ['ждёт /promote', 'up'], rejected: ['отклонён', 'down'],

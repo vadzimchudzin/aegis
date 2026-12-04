@@ -52,6 +52,7 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
     restart: path.join(dataDir, 'aegis-restart.json'),
     labRequest: path.join(dataDir, 'aegis-lab-request.json'),
     swarmRequest: path.join(dataDir, 'aegis-swarm-request.json'),
+    reviewRequest: path.join(dataDir, 'aegis-review-request.json'),
     log: path.join(dataDir, 'logs', 'aegis-agents.log')
   };
   const stored = readJson(files.settings) || {};
@@ -115,6 +116,7 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
       hindsight: settings.hindsightUrl ? { url: settings.hindsightUrl, bank: settings.hindsightBank || 'aegis', api_key: secret('hindsightKey') } : null,
       lab_request: files.labRequest,
       swarm_request: files.swarmRequest,
+      review_request: files.reviewRequest,
       stalkers: settings.stalkers ? {
         dir: path.join(settings.memoryDir || dataDir, 'sentiment'), every_min: Number(settings.stalkersEvery),
         count: Number(settings.stalkersCount), feeds: parseFeeds(settings.feeds),
@@ -180,6 +182,22 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
       if (!child) throw new Error('Сначала запустите агентов.');
       if (!settings.researchBars) throw new Error('Выберите файл истории минуток для исследователя.');
       writeJson(files.labRequest, { at: new Date(now()).toISOString(), names: Array.isArray(names) ? names.map(String) : [] });
+      return state();
+    },
+    // Analyse the trade memory now: conclusions and proposed edits land in the agents' status.
+    reviewNow() {
+      if (!child) throw new Error('Сначала запустите агентов.');
+      if (!settings.memoryDir) throw new Error('Укажите папку памяти сделок.');
+      writeJson(files.reviewRequest, { at: new Date(now()).toISOString() });
+      return state();
+    },
+    // Send one proposal from the last analysis to the researcher: walk-forward, live check, then "да".
+    checkProposal(id) {
+      if (!child) throw new Error('Сначала запустите агентов.');
+      if (!settings.researchBars) throw new Error('Выберите файл истории минуток для исследователя.');
+      const known = (readJson(files.status)?.review?.proposals || []).map(p => p.id);
+      if (!known.includes(id)) throw new Error('Такого предложения нет: запустите анализ памяти ещё раз.');
+      writeJson(files.labRequest, { at: new Date(now()).toISOString(), names: [], proposals: [id] });
       return state();
     },
     swarmNow() {

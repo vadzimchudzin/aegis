@@ -588,3 +588,7 @@ html[data-style="terminal"] .aegis-sleeve>b,html[data-style="terminal"] .aegis-l
 #g3poZones table{width:100%;border-collapse:collapse;font:11px var(--mono)}
 #g3poZones th{text-align:left;font-weight:400;color:var(--muted-2);letter-spacing:.06em;padding:0 8px 8px 0;border-bottom:1px solid var(--line)}
 #g3poZones td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line);color:var(--text)}
+.dot.up{border-color:var(--cyan);background:var(--cyan)}.dot.down{border-color:var(--red);background:var(--red)}
+.review-out{display:grid;gap:6px;margin-top:6px}.review-conclusions{white-space:pre-wrap;line-height:1.5;margin:0}
+.studio-row.review-finding{grid-template-columns:auto 1fr;align-items:center}.studio-row.review-prop{align-items:center}
+.studio-row.review-prop .research-button{padding:3px 8px}

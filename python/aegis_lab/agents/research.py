@@ -197,11 +197,22 @@ def window_returns(res: dict, sessions: int, last_days: int = 3 * 365) -> dict:
 
 def research(spec: dict, bars, chat=None, memory_md: str = "", equity: float = 10_000.0, cost: float = 0.12,
              demo_sessions: int = 10, progress: Callable[[str], None] = lambda s: None,
-             should_stop: Callable[[], bool] = lambda: False) -> dict:
+             should_stop: Callable[[], bool] = lambda: False, extra_variants=()) -> dict:
+    """extra_variants: (label, spec) pairs from the memory review; they compete like any other variant."""
     parse(spec)
     progress(f"{spec['name']}: базовый прогон")
     base_res = backtest([compile_spec(spec)], bars, equity=equity, cost=cost)
     cands = [("база", spec)] + neighbours(spec) + model_variants(chat, spec, memory_md, base_res)
+    for label, v in extra_variants or ():
+        v = dict(v, name=spec["name"])
+        if "sizing" in spec:
+            v["sizing"] = spec["sizing"]
+        try:
+            parse(v)
+        except SpecError:
+            continue
+        if v != spec:
+            cands.append((label, v))
     results = [{"label": "база", "spec": spec, "res": base_res}]
     for i, (label, v) in enumerate(cands[1:], 1):
         if should_stop():

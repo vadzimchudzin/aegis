@@ -17,7 +17,8 @@ agents.json (the app writes it; secrets stay on this computer):
                "every_days": 7, "demo_sessions": 10, "cost": 0.12},
   "stalkers": {"dir": ".../sentiment", "every_min": 30, "count": 4, "feeds": {"name": "https://...rss"},
                "myfxbook": {"email": "...", "password": "..."}},
-  "swarm_request": ".../aegis-swarm-request.json"   # touched by the app: run the swarm now
+  "swarm_request": ".../aegis-swarm-request.json",  # touched by the app: run the swarm now
+  "review_request": ".../aegis-review-request.json" # touched by the app: analyse the memory now
 }
 Each part is optional. The process never places, closes or changes a trade itself.
 """
@@ -98,6 +99,15 @@ def main(argv=None) -> int:
         lab = Lab(cfg["research"], pathlib.Path(cfg.get("memory_dir") or status.parent), notify, restart, chat, memory, log)
         op.lab = lab
 
+    reviewer = None
+    if memory:
+        from .review import Reviewer
+
+        rcfg = cfg.get("research") or {}
+        reviewer = Reviewer(memory, rcfg.get("strategies_dir"), notify, chat, mind, rcfg.get("bars"),
+                            cost=float(rcfg.get("cost", 0.12)), log=log)
+        op.review = reviewer
+
     store, mood, sview = None, {}, None
     wake = threading.Event()
     sc = cfg.get("stalkers")
@@ -139,7 +149,8 @@ def main(argv=None) -> int:
         d = {"written": dt.datetime.now(dt.timezone.utc).isoformat(), "memory": bool(memory),
              "telegram": bool(tg), "model": bool(chat), "repair": bool(rep), "log": lines[-30:],
              "lab": lab.view() if lab else None, "mood": dict(mood) if store else None,
-             "swarm": sview.view() if sview else None, "hindsight": mind.view() if mind else None, **state}
+             "swarm": sview.view() if sview else None, "hindsight": mind.view() if mind else None,
+             "review": reviewer.view() if reviewer else None, **state}
         if memory:
             st = memory.stats()
             d["memory_stats"] = {"trades": st["trades"], "pnl": st["pnl"], "by_strategy": st["by_strategy"]}
@@ -180,6 +191,8 @@ def main(argv=None) -> int:
     faults = []
     lab_req = pathlib.Path(cfg["lab_request"]) if cfg.get("lab_request") else None
     lab_seen = lab_req.stat().st_mtime if lab_req and lab_req.exists() else 0.0
+    rv_req = pathlib.Path(cfg["review_request"]) if cfg.get("review_request") else None
+    rv_seen = rv_req.stat().st_mtime if rv_req and rv_req.exists() else 0.0
     sw_req = pathlib.Path(cfg["swarm_request"]) if cfg.get("swarm_request") else None
     sw_seen = [sw_req.stat().st_mtime if sw_req and sw_req.exists() else 0.0]
 
@@ -203,10 +216,15 @@ def main(argv=None) -> int:
         if lab and lab_req and lab_req.exists() and lab_req.stat().st_mtime > lab_seen:
             lab_seen = lab_req.stat().st_mtime
             try:
-                names = json.loads(lab_req.read_text(encoding="utf-8")).get("names") or None
+                req = json.loads(lab_req.read_text(encoding="utf-8"))
             except (OSError, ValueError):
-                names = None
-            log("lab: " + lab.start(names, why="из приложения"))
+                req = {}
+            extra = reviewer.proposals_for(list(req.get("proposals") or [])) if reviewer else {}
+            names = req.get("names") or (sorted(extra) if extra else None)
+            log("lab: " + lab.start(names, why="по анализу памяти" if extra else "из приложения", extra=extra))
+        if reviewer and rv_req and rv_req.exists() and rv_req.stat().st_mtime > rv_seen:
+            rv_seen = rv_req.stat().st_mtime
+            log("review: " + reviewer.start(why="из приложения", wait=a.once))
         if lab and s:
             try:
                 lab.tick(s, auto=not a.once)

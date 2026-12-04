@@ -146,3 +146,19 @@ test('Hindsight address goes into the run config; the key stays a secret', async
   assert.equal(st.settings.hindsightKey, undefined);
   assert.equal(JSON.stringify(st).includes('sek'), false);
 });
+
+test('memory review: run now and send a proposal to the researcher', () => {
+  const { a, dir, spawned } = setup();
+  assert.throws(() => a.reviewNow(), /запустите/);
+  a.update({ memoryDir: path.join(dir, 'mem'), researchBars: path.join(dir, 'bars.parquet') });
+  a.start();
+  assert.equal(spawned.at(-1).config.review_request, path.join(dir, 'aegis-review-request.json'));
+  a.reviewNow();
+  assert.ok(existsSync(path.join(dir, 'aegis-review-request.json')));
+  assert.throws(() => a.checkProposal('ny_orb15:weekday:fri'), /нет/);
+  writeFileSync(a.files.status, JSON.stringify({ written: new Date().toISOString(), review: { proposals: [{ id: 'ny_orb15:weekday:fri' }] } }));
+  a.checkProposal('ny_orb15:weekday:fri');
+  const req = JSON.parse(readFileSync(path.join(dir, 'aegis-lab-request.json'), 'utf8'));
+  assert.deepEqual(req.proposals, ['ny_orb15:weekday:fri']);
+  assert.deepEqual(req.names, []);
+});
