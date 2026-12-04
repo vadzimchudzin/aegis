@@ -34,12 +34,15 @@ function writeForm(f) {
 function sync() {
   const f = readForm();
   for (const box of form.querySelectorAll('[data-for]')) box.hidden = !box.dataset.for.split(' ').includes(f.entry);
-  const stopOpts = { range_breakout: ['range_opposite', 'usd', 'pct', 'atr'], volatility_breakout: ['entry_open', 'usd', 'pct', 'atr'], market: ['none', 'usd', 'pct', 'atr'] }[f.entry];
+  const stopOpts = { range_breakout: ['range_opposite', 'usd', 'pct', 'atr'], volatility_breakout: ['entry_open', 'usd', 'pct', 'atr'], market: ['none', 'usd', 'pct', 'atr'], zone: ['zone', 'usd', 'pct', 'atr'] }[f.entry];
   for (const o of form.elements.stop.options) o.hidden = !stopOpts.includes(o.value);
   if (!stopOpts.includes(f.stop)) { form.elements.stop.value = stopOpts[0]; f.stop = stopOpts[0]; }
   const valued = ['usd', 'pct', 'atr'].includes(f.stop);
   form.elements.stopValue.closest('label').hidden = !valued;
   form.elements.atrBars.closest('label').hidden = f.stop !== 'atr';
+  form.elements.bufferAtr.closest('label').hidden = f.stop !== 'zone';
+  form.elements.zoneSweep.closest('label').hidden = f.zoneMode !== 'sweep';
+  form.elements.cancelAt.closest('label').hidden = f.entry === 'zone';
   form.elements.notional.closest('label').hidden = f.stop !== 'none';
   form.elements.risk.closest('label').hidden = f.stop === 'none';
   form.elements.target.closest('label').hidden = f.stop === 'none';

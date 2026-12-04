@@ -9,15 +9,33 @@ import path from 'node:path';
 const NAME = /^[A-Za-z0-9_]{1,40}$/;
 const num = (v, d) => (v === '' || v == null || !Number.isFinite(Number(v)) ? d : Number(v));
 
+// Defaults that came after the first release: an older install gets them once, on its next start.
+const ADDED_LATER = new Set(['g3po_bounce.json', 'g3po_sweep.json']);
+
+// Copy each shipped strategy once. `.seeded` lists what was offered, so a file the person deleted
+// is not brought back. First run: everything. An install from before `.seeded` existed already
+// got the original five, so only the later additions are offered.
+export function seedDefaults(dir, defaultsDir) {
+  if (!defaultsDir || !existsSync(defaultsDir)) return;
+  const mark = path.join(dir, '.seeded');
+  const shipped = readdirSync(defaultsDir).filter(f => f.endsWith('.json'));
+  let seeded;
+  try { seeded = new Set(JSON.parse(readFileSync(mark, 'utf8'))); }
+  catch { seeded = new Set(readdirSync(dir).some(f => f.endsWith('.json')) ? shipped.filter(f => !ADDED_LATER.has(f)) : []); }
+  for (const f of shipped) {
+    if (seeded.has(f)) continue;
+    if (!existsSync(path.join(dir, f))) copyFileSync(path.join(defaultsDir, f), path.join(dir, f));
+    seeded.add(f);
+  }
+  writeFileSync(mark, JSON.stringify([...seeded].sort()));
+}
+
 export function createAegisStudio({ command, args = [], cwd, dataDir, defaultsDir, spawn = nodeSpawn, log = () => {} }) {
   const dir = path.join(dataDir, 'strategies');
   const results = path.join(dataDir, 'backtests');
   mkdirSync(dir, { recursive: true });
   mkdirSync(results, { recursive: true });
-  // First run: start from the five validated sleeves.
-  if (!readdirSync(dir).some(f => f.endsWith('.json')) && defaultsDir && existsSync(defaultsDir)) {
-    for (const f of readdirSync(defaultsDir)) if (f.endsWith('.json')) copyFileSync(path.join(defaultsDir, f), path.join(dir, f));
-  }
+  seedDefaults(dir, defaultsDir);
   let job = null;
 
   const fileOf = name => {

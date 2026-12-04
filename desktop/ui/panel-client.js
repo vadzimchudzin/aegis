@@ -254,6 +254,11 @@ async function run() {
 // ----------------------------------------------------------------------------- GA / WFA
 const OP_KEY = 'aegis-optimize';
 const DEFAULT_PARAMS = [{ path: 'target.r', lo: 1, hi: 4, step: 0.5 }, { path: 'sizing.risk_pct', lo: 0.2, hi: 0.5, step: 0.05 }];
+// G3Po zone strategies: what actually changes the result there.
+const ZONE_PARAMS = [{ path: 'entry.min_strength', lo: 0.3, hi: 0.8, step: 0.1 }, { path: 'stop.buffer_atr', lo: 0.25, hi: 1.5, step: 0.25 },
+  { path: 'target.r', lo: 1, hi: 3, step: 0.5 }, { path: 'entry.zones.pivotWidth', lo: 1, hi: 4, step: 1 }];
+let opItems = [];
+const isZone = name => opItems.find(it => it.strategy?.name === name)?.strategy?.entry?.type === 'zone';
 function paramRows(list) {
   const t = $('opParams'); t.replaceChildren();
   const h = el('tr'); h.append(...['Параметр', 'От', 'До', 'Шаг', ''].map(x => el('th', '', x))); t.append(h);
@@ -304,7 +309,14 @@ async function setupOptimize(items) {
   try { saved = JSON.parse(localStorage.getItem(OP_KEY) || '{}'); } catch { saved = {}; }
   for (const id of OP_FIELDS) if (saved[id] != null) $(id).value = saved[id];
   if (saved.name) sel.value = saved.name;
-  paramRows(saved.params?.length ? saved.params : DEFAULT_PARAMS);
+  opItems = items;
+  paramRows(saved.params?.length ? saved.params : isZone(sel.value) ? ZONE_PARAMS : DEFAULT_PARAMS);
+  // switching between a zone strategy and a time-based one swaps in parameters that exist in its file
+  sel.addEventListener('change', () => {
+    const paths = readParams().map(p => p.path).join();
+    const known = [DEFAULT_PARAMS, ZONE_PARAMS].map(l => l.map(p => p.path).join());
+    if (known.includes(paths)) paramRows(isZone(sel.value) ? ZONE_PARAMS : DEFAULT_PARAMS);
+  });
   opModeView();
   $('opMode').addEventListener('change', opModeView);
   $('opAdd').addEventListener('click', () => { const cur = readParams(); cur.push({ path: '', lo: '', hi: '', step: '' }); paramRows(cur); });
