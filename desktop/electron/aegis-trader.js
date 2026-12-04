@@ -61,7 +61,7 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
       ...(strategiesDir ? ['--strategies', strategiesDir] : []),
       ...(shadowDir ? ['--shadow', shadowDir] : []),
       ...(prefs.allowReal ? ['--allow-real'] : []),
-      ...(account ? account.args() : [])];
+      ...(account ? (account.traderArgs ? account.traderArgs() : account.args()) : [])];
   }
 
   // The Telegram operator writes the same file. Pick up its pause before writing, so a later

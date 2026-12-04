@@ -99,6 +99,33 @@ class Control:
     paused: bool = False  # no new entries; open trades are still managed and closed on time
     flatten: bool = False  # one-shot: close everything now
     reset_halt: bool = False  # one-shot: clear a drawdown halt
+    # quiet hours, New York time: [(start_minute, end_minute), ...]; a window may cross midnight.
+    # Inside one nothing is open and nothing new is entered; trading resumes by itself after it.
+    quiet: list = field(default_factory=list)
+
+
+def parse_quiet(text: str) -> list:
+    """'22:00-02:00, 12:30-13:00' -> [(1320, 120), (750, 780)]."""
+    out = []
+    for part in (text or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            a, b = (x.strip() for x in part.split("-"))
+            ah, am = (int(x) for x in a.split(":"))
+            bh, bm = (int(x) for x in b.split(":"))
+        except ValueError:
+            raise ValueError(f"тихие часы: '{part}' не в формате ЧЧ:ММ-ЧЧ:ММ")
+        if not (0 <= ah < 24 and 0 <= bh < 24 and 0 <= am < 60 and 0 <= bm < 60) or (ah, am) == (bh, bm):
+            raise ValueError(f"тихие часы: '{part}' вне суток или пустой интервал")
+        out.append((ah * 60 + am, bh * 60 + bm))
+    return out
+
+
+def in_quiet(now: dt.datetime, quiet: list) -> bool:
+    m = now.hour * 60 + now.minute
+    return any((a <= m < b) if a < b else (m >= a or m < b) for a, b in quiet)
 
 
 class Trader:
@@ -172,6 +199,15 @@ class Trader:
             c.flatten = False
             self._say(now, "flatten requested by a person")
             self.flatten(now)
+        quiet = in_quiet(now, c.quiet)
+        if quiet != getattr(self, "_quiet", False):
+            self._quiet = quiet
+            if quiet:
+                self._say(now, "quiet hours: closing everything, no entries until they end",
+                          {"kind": "risk", "price": self.b.price(), "reason": "тихие часы"})
+                self.flatten(now)
+            else:
+                self._say(now, "quiet hours over: trading resumed")
         eq = self.b.equity()
         why = self.risk.update(now, eq)
         if why:
@@ -194,6 +230,10 @@ class Trader:
         for s in self.sleeves:
             for it in s.step(now, bars, price):
                 if it.kind in ("oco", "market"):
+                    if quiet:
+                        self._say(now, f"{it.sleeve}: skip entry, quiet hours",
+                                  {"kind": "skip", "sleeve": it.sleeve, "price": price, "reason": "тихие часы"})
+                        continue
                     if c.paused:
                         self._say(now, f"{it.sleeve}: skip entry, paused by a person",
                                   {"kind": "skip", "sleeve": it.sleeve, "price": price, "reason": "пауза входов"})
@@ -430,7 +470,7 @@ class Trader:
             "equity": eq, "peak": st.peak, "day_start": st.day_start,
             "day_pct": (eq / st.day_start - 1) * 100 if st.day_start else 0.0,
             "dd_pct": (1 - eq / st.peak) * 100 if st.peak else 0.0,
-            "size_mult": self.risk.size_mult(eq), "halted": st.halted,
+            "size_mult": self.risk.size_mult(eq), "halted": st.halted, "quiet": bool(getattr(self, "_quiet", False)),
             "spread": self.b.spread(), "paused": self.control.paused,
             "limits": asdict(self.risk.lim),
             "sleeves": [{"name": s.name, "weight": s.weight,
