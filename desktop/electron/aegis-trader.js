@@ -44,6 +44,7 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
     control: path.join(dataDir, 'aegis-control.json'),
     prefs: path.join(dataDir, 'aegis-app.json'),
     state: path.join(dataDir, 'aegis-live-state.json'),
+    journal: path.join(dataDir, 'aegis-journal.jsonl'),
     log: path.join(dataDir, 'logs', 'aegis-trader.log')
   };
   let prefs = { ...DEFAULTS, ...(readJson(files.prefs) || {}) };
@@ -56,7 +57,7 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
 
   function argv() {
     return [...args, '--broker', 'mt5', '--status', files.status, '--control', files.control,
-      '--state', files.state, '--scale', String(prefs.scale), '--max-dd', String(prefs.maxDd),
+      '--state', files.state, '--journal', files.journal, '--scale', String(prefs.scale), '--max-dd', String(prefs.maxDd),
       '--daily-loss', String(prefs.dailyLoss), '--max-spread', String(prefs.maxSpread),
       '--weekly-loss', String(prefs.weeklyLoss), '--monthly-loss', String(prefs.monthlyLoss),
       ...(prefs.news && newsFile ? ['--news', newsFile, '--news-minutes', String(prefs.newsMinutes)] : []),

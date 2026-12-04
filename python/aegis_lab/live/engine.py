@@ -197,6 +197,7 @@ class Trader:
         self.last_step: Optional[dt.datetime] = None
         self.last_bar: Optional[dt.datetime] = None
         self.stale_after = dt.timedelta(minutes=5)
+        self.journal = None  # audit.Journal: every decision, hash-chained, written at the time
         self._load()
 
     # ---------------------------------------------------------------- persistence
@@ -233,6 +234,13 @@ class Trader:
         self.events.append(line)
         del self.events[:-500]
         self.log(line)
+        if self.journal is not None:
+            try:
+                d = dict(mark or {})
+                self.journal.write(now.isoformat(), d.pop("kind", "event"), msg,
+                                   **{k: v for k, v in d.items() if isinstance(v, (int, float, str))})
+            except Exception as e:  # the journal must never stop trading
+                self.log(f"journal write failed: {e!r}")
         if mark:
             m = {"t": now.isoformat(), "text": msg}
             m.update({k: v for k, v in mark.items() if v is not None})

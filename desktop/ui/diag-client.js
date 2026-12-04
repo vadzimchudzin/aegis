@@ -65,6 +65,9 @@ if ($('diagSuite')) {
       ...last.rows.map(r => `${r.name}: ${r.state}${r.detail ? ` (${r.detail})` : ''}${uptime(history[r.id]) != null ? `, за час ${uptime(history[r.id])}%` : ''}`)].join('\n');
     navigator.clipboard?.writeText(text).catch(() => {});
   });
+  const say = (r, extra = '') => { const e = $('journalState'); e.textContent = (r?.message || '') + extra; e.dataset.tone = r?.ok === false ? 'bad' : r?.ok ? 'ok' : ''; };
+  $('journalVerify').addEventListener('click', async () => { say({ message: 'Проверяю…' }); try { say(await window.goldAegis.journalVerify()); } catch (e) { say({ ok: false, message: String(e?.message || e) }); } });
+  $('journalExport').addEventListener('click', async () => { try { const r = await window.goldAegis.journalExport(); if (r) say(r, r.file ? ` · сохранено: ${r.file}` : ''); } catch (e) { say({ ok: false, message: String(e?.message || e) }); } });
   window.addEventListener('aegis:view', e => { if (e.detail === 'diag' && last) render(last); });
   sample();
   setInterval(sample, SAMPLE_MS);

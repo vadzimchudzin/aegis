@@ -1,6 +1,8 @@
 // The Aegis backend for the desktop shell: the autotrader, the strategy studio and the agents.
 // Each one is a separate Python process attached to the already-authorized MT5 terminal, so trading
 // keeps going while the window is closed; the shell only starts, watches and commands them.
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAegisTrader, traderPath } from './aegis-trader.js';
@@ -65,6 +67,21 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, Notificati
   watchTimer.unref?.();
   handle('state', () => trader.state());
   handle('system', () => system.get());
+  // The decision journal: checked by the trader's own code (the same hashing that wrote it), then
+  // exported for a spreadsheet or an auditor.
+  const audit = (extra = []) => new Promise(resolve => {
+    if (!existsSync(trader.files.journal)) return resolve({ ok: null, message: 'Журнал пуст: автотрейдер ещё не принимал решений.' });
+    execFile(command, [...devArgs(), 'audit', trader.files.journal, ...extra], { cwd: aegisDir, windowsHide: true, timeout: 60_000 },
+      (error, stdout) => resolve({ ok: !error, message: String(stdout || error?.message || '').trim().split('\n').pop() }));
+  });
+  handle('journal-verify', () => audit());
+  handle('journal-export', async (value, event) => {
+    const owner = (event && BrowserWindowOf(event)) || getWindow();
+    const r = await dialog.showSaveDialog(owner, { title: 'Экспорт журнала решений', defaultPath: `aegis-journal-${new Date().toISOString().slice(0, 10)}.csv`,
+      filters: [{ name: 'CSV', extensions: ['csv'] }, { name: 'JSON', extensions: ['json'] }] });
+    if (r.canceled || !r.filePath) return null;
+    return { ...(await audit([r.filePath.toLowerCase().endsWith('.json') ? '--json' : '--csv', r.filePath])), file: r.filePath };
+  });
   handle('system-save', value => system.save(value));
   handle('account', () => account.get());
   handle('account-save', value => account.save(value));

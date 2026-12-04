@@ -145,6 +145,7 @@ def main() -> None:
     ap.add_argument("--control", help="read pause / flatten / reset commands from this JSON")
     ap.add_argument("--strategies", help="folder of strategy files (default: the five built-in sleeves)")
     ap.add_argument("--shadow", help="folder of candidate strategies to forward-test on live bars, no orders")
+    ap.add_argument("--journal", help="hash-chained decision journal (JSONL), for audit and export")
     ap.add_argument("--allow-real", action="store_true", help="trade on a real (non-demo) account")
     a = ap.parse_args()
     lim = RiskLimits(daily_loss_pct=a.daily_loss, max_dd_pct=a.max_dd, max_spread=a.max_spread,
@@ -159,6 +160,9 @@ def main() -> None:
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
         tr.control.quiet = parse_quiet(a.quiet)
+    if a.journal:
+        from .audit import Journal
+        tr.journal = Journal(a.journal)
     if a.news:
         tr.control.news = load_news(a.news)
         tr.control.news_before = tr.control.news_after = a.news_minutes

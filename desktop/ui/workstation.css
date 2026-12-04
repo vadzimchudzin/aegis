@@ -145,3 +145,5 @@ html[data-style="terminal"] .diag-row{border-radius:0}
 @media (max-width:1100px){.diag-row{grid-template-columns:10px 130px 1fr;}.diag-detail,.diag-strip,.diag-up{grid-column:2/-1}}
 .settings-group{padding:14px 10px 6px;font:10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2,var(--muted))}
 html[data-style="terminal"] .settings-group{font-family:var(--sans);letter-spacing:0;text-transform:none}
+.diag-journal{margin-top:14px}
+#journalState[data-tone="ok"]{color:var(--cyan)}#journalState[data-tone="bad"]{color:var(--red)}
