@@ -21,6 +21,7 @@ import time
 import urllib.request
 
 from .broker import MT5Broker, PaperBroker
+from .guard import restart_terminal, same_account, should_restart, terminal_exe
 from .engine import Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
@@ -199,6 +200,7 @@ def main() -> None:
         print("WARNING:", clock, flush=True)
     post_report(f"Aegis trader started on {acc.server} #{acc.login} ({'demo' if demo else 'REAL'}), "
                 f"equity {br.equity():,.2f}, scale {a.scale}.")
+    exe = a.path or terminal_exe(mt5.terminal_info())
     last, fails = None, 0
     while True:
         now = ny_now()
@@ -229,8 +231,17 @@ def main() -> None:
                 if fails in (3, 30, 300):
                     post_report(f"Aegis: {msg}. Reconnecting to MT5.")
                 mt5.shutdown()
+                if should_restart(fails):
+                    post_report(f"Aegis: MT5 does not answer for {fails} min, restarting the terminal.")
+                    restart_terminal(exe, log=lambda s: print(s, flush=True))
+                    time.sleep(20)
                 time.sleep(min(30, 2 * fails))
-                mt5.initialize(**kw)
+                if mt5.initialize(**kw):
+                    wrong = same_account(mt5, acc.login)
+                    if wrong and not tr.control.paused:
+                        tr.control.paused = True
+                        extra["problems"].append(wrong)
+                        post_report(f"Aegis: {wrong}")
             if status:
                 write_status(status, tr, extra)
         if getattr(tr, "stop_requested", False):
