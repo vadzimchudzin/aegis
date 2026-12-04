@@ -23,6 +23,10 @@ Three entry types cover the five validated sleeves and most session setups trade
 * range_breakout: high/low of the bars in a time range, stop orders above and below.
 * volatility_breakout: open at a time +/- k x the previous session's range (Williams).
 * market: buy or sell at a time.
+* zone: G3Po liquidity zones (studio.zones, the same algorithm as the G3Po app). Bounce: enter when
+  a bar touches a zone and closes on its side; sweep: enter when price closes beyond a zone and
+  then back inside it (a false break). Zones are recomputed every refresh_min from the last 3000
+  one-minute bars, grouped into tf_min candles.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from ..live.sleeves import Bar, Intent, Sleeve, at, session_of
+from . import zones
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
@@ -57,7 +62,17 @@ FIELDS: Dict[str, tuple] = {
     "entry.k": ("volatility_breakout: distance = k x previous session range", 0.5),
     "entry.min_prev_bars": ("volatility_breakout: previous session needs this many bars", 300),
     "entry.side": ("market: long | short", "long"),
-    "stop.type": ("range_opposite | entry_open | usd | pct | atr | none", "range_opposite"),
+    "entry.mode": ("zone: bounce | sweep", "bounce"),
+    "entry.from / to": ("zone: the window entries may happen in, NY time", None),
+    "entry.min_strength": ("zone: trade only zones with G3Po strength >= this (0..1)", 0.5),
+    "entry.tf_min": ("zone: candle size the zones are built on, minutes (5 | 15 | 30 | 60)", 15),
+    "entry.refresh_min": ("zone: recompute zones this often, minutes", 60),
+    "entry.sweep_min": ("zone sweep: price must close back inside within N minutes", 30),
+    "entry.max_trades": ("zone: entries per session at most", 2),
+    "entry.cooldown_min": ("zone: minutes to wait after an entry before the next", 60),
+    "entry.zones.*": ("zone: G3Po zone settings (pivotWidth, clusterAtr, zoneWidthAtr, maxZones, ...)", None),
+    "stop.buffer_atr": ("zone stop: put the stop this many ATR (of tf_min candles) beyond the zone", 0.5),
+    "stop.type": ("range_opposite | entry_open | zone | usd | pct | atr | none", "range_opposite"),
     "stop.value": ("usd: $/oz; pct: % of price; atr: multiple of ATR", None),
     "stop.atr_bars": ("atr: number of 1-minute bars in the ATR", 60),
     "stop.cap_pct": ("never risk more than this % of price per oz, whatever the stop says", None),
@@ -133,6 +148,15 @@ class Spec:
     be_r: float = 0.0
     cancel_at: Optional[int] = None
     exit_at: Optional[int] = None
+    mode: str = "bounce"
+    min_strength: float = 0.5
+    tf_min: int = 15
+    refresh_min: int = 60
+    sweep_min: int = 30
+    max_trades: int = 2
+    cooldown_min: int = 60
+    zone_opts: Optional[dict] = None
+    buffer_atr: float = 0.5
 
 
 def parse(d: dict) -> Spec:
@@ -150,15 +174,17 @@ def parse(d: dict) -> Spec:
         raise SpecError(f"days: a list from {DAYS}")
     e = d.get("entry") or {}
     et = e.get("type")
-    if et not in ("range_breakout", "volatility_breakout", "market"):
-        raise SpecError("entry.type: range_breakout | volatility_breakout | market")
+    if et not in ("range_breakout", "volatility_breakout", "market", "zone"):
+        raise SpecError("entry.type: range_breakout | volatility_breakout | market | zone")
     st = d.get("stop") or {}
     s = Spec(raw=d, name=name, enabled=bool(d.get("enabled", True)), risk_pct=risk, notional_x=notional,
              weekdays=tuple(DAYS.index(x) for x in days), entry=et)
     s.stop = st.get("type", "range_opposite" if et == "range_breakout" else
-                    "entry_open" if et == "volatility_breakout" else "none")
-    if s.stop not in ("range_opposite", "entry_open", "usd", "pct", "atr", "none"):
-        raise SpecError("stop.type: range_opposite | entry_open | usd | pct | atr | none")
+                    "entry_open" if et == "volatility_breakout" else "zone" if et == "zone" else "none")
+    if s.stop not in ("range_opposite", "entry_open", "zone", "usd", "pct", "atr", "none"):
+        raise SpecError("stop.type: range_opposite | entry_open | zone | usd | pct | atr | none")
+    if s.stop == "zone" and et != "zone":
+        raise SpecError("stop.type zone only works with a zone entry")
     if s.stop == "range_opposite" and et != "range_breakout":
         raise SpecError("stop.type range_opposite only works with a range_breakout entry")
     if s.stop == "entry_open" and et != "volatility_breakout":
@@ -168,6 +194,8 @@ def parse(d: dict) -> Spec:
         if s.stop_value is None:
             raise SpecError(f"stop.value is needed for stop.type {s.stop}")
         s.atr_bars = int(_num(st, "atr_bars", "stop", 60, lo=2, hi=1440))
+    if s.stop == "zone":
+        s.buffer_atr = _num(st, "buffer_atr", "stop", 0.5, lo=0, hi=10)
     s.cap_pct = _num(st, "cap_pct", "stop", lo=1e-6, hi=20)
     tg = d.get("target") or {}
     s.target_r = _num(tg, "r", "target", 2.0, lo=0, hi=1000)
@@ -195,6 +223,29 @@ def parse(d: dict) -> Spec:
         s.place_within = int(_num(e, "place_within_min", "entry", 5, lo=1, hi=1440))
         if s.cancel_at is None:
             s.cancel_at = s.exit_at
+    elif et == "zone":
+        s.mode = e.get("mode", "bounce")
+        if s.mode not in ("bounce", "sweep"):
+            raise SpecError("entry.mode: bounce | sweep")
+        s.r0, s.r1 = _hhmm(e.get("from"), "entry.from"), _hhmm(e.get("to"), "entry.to")
+        s.min_strength = _num(e, "min_strength", "entry", 0.5, lo=0, hi=1)
+        s.tf_min = int(_num(e, "tf_min", "entry", 15))
+        if s.tf_min not in (5, 15, 30, 60):
+            raise SpecError("entry.tf_min: 5 | 15 | 30 | 60")
+        s.refresh_min = int(_num(e, "refresh_min", "entry", 60, lo=1, hi=1440))
+        s.sweep_min = int(_num(e, "sweep_min", "entry", 30, lo=1, hi=600))
+        s.max_trades = int(_num(e, "max_trades", "entry", 2, lo=1, hi=20))
+        s.cooldown_min = int(_num(e, "cooldown_min", "entry", 60, lo=0, hi=1440))
+        s.direction = e.get("direction", "both")
+        if s.direction not in ("both", "long", "short"):
+            raise SpecError("entry.direction: both | long | short")
+        zo = e.get("zones") or {}
+        if not isinstance(zo, dict) or any(k not in zones.DEFAULTS for k in zo):
+            raise SpecError(f"entry.zones: keys from {sorted(zones.DEFAULTS)}")
+        try:
+            s.zone_opts = zones.check(zo)
+        except ValueError as x:
+            raise SpecError(f"entry.zones: {x}")
     else:
         s.t_at = _hhmm(e.get("at"), "entry.at")
         s.window = int(_num(e, "window_min", "entry", 10, lo=1, hi=1440))
@@ -233,6 +284,7 @@ class SpecSleeve(Sleeve):
 
     spec: Spec = None  # type: ignore[assignment]
     _skip_day: dict = field(default_factory=dict)
+    _z: dict = field(default_factory=dict)
 
     def _stop_dist(self, bars, price) -> float:
         s = self.spec
@@ -253,7 +305,77 @@ class SpecSleeve(Sleeve):
             return self._close()
         if s.entry == "range_breakout":
             return self._range(now, sess, bars, price)
+        if s.entry == "zone":
+            return self._zone(now, sess, bars, price)
         return self._timed(now, sess, bars, price)
+
+    def _zone(self, now, sess, bars, price):
+        s, z = self.spec, self._z
+        if z.get("session") != sess:
+            z.clear()
+            z.update(session=sess, used=set(), trades=0, last_entry=None, pending={}, key=None, zones=[], atr=0.0)
+        t0, t1 = at(sess, s.r0), at(sess, s.r1)
+        if not (t0 <= now < t1) or sess.weekday() not in s.weekdays or not bars:
+            return []
+        if z["trades"] >= s.max_trades:
+            return []
+        if z["last_entry"] is not None and now - z["last_entry"] < dt.timedelta(minutes=s.cooldown_min):
+            return []
+        key = zones.slot(now, s.refresh_min)
+        if key != z["key"]:
+            z["key"] = key
+            z["zones"], z["atr"], ref = zones.for_bars(bars, s.tf_min, s.zone_opts)
+            z["zones"] = [dict(q, below=q["high"] < ref, id=round(q["mid"] * 2) / 2) for q in z["zones"]
+                          if q["strength"] >= s.min_strength and (q["high"] < ref or q["low"] > ref)]
+        b, A = bars[-1], z["atr"]
+        if A <= 0:
+            return []
+        buf = s.buffer_atr * A
+        for q in z["zones"]:
+            if q["id"] in z["used"]:
+                continue
+            long_ = q["below"]
+            if (s.direction == "long" and not long_) or (s.direction == "short" and long_):
+                continue
+            side = 1 if long_ else -1
+            if s.mode == "bounce":
+                touched = b.l <= q["high"] if long_ else b.h >= q["low"]
+                if not touched:
+                    continue
+                z["used"].add(q["id"])
+                held = b.c >= q["low"] if long_ else b.c <= q["high"]
+                if not held:
+                    continue
+                stop = q["low"] - buf if long_ else q["high"] + buf
+                why = f"bounce {q['low']:.2f}-{q['high']:.2f} s{q['strength']:.2f}"
+            else:
+                p = z["pending"].get(q["id"])
+                beyond = b.c < q["low"] if long_ else b.c > q["high"]
+                if p is None:
+                    if beyond:
+                        z["pending"][q["id"]] = {"since": b.t, "ext": b.l if long_ else b.h}
+                    continue
+                p["ext"] = min(p["ext"], b.l) if long_ else max(p["ext"], b.h)
+                back = b.c > q["low"] if long_ else b.c < q["high"]
+                if not back:
+                    if b.t - p["since"] >= dt.timedelta(minutes=s.sweep_min):
+                        z["used"].add(q["id"])
+                    continue
+                z["used"].add(q["id"])
+                stop = p["ext"] - buf if long_ else p["ext"] + buf
+                why = f"sweep {q['low']:.2f}-{q['high']:.2f} to {p['ext']:.2f} s{q['strength']:.2f}"
+            if side * (price - stop) <= 0:
+                continue
+            if s.stop in ("usd", "pct", "atr"):
+                d = self._stop_dist(bars, price)
+                stop = price - side * d
+            z["trades"] += 1
+            z["last_entry"] = now
+            self.state.placed = True
+            self.state.closed = False
+            return [Intent("market", self.name, side=side, risk_pct=s.risk_pct, stop_long=stop, stop_short=stop,
+                           target_r=s.target_r, be_r=s.be_r, cap_pct=s.cap_pct, reason=why)]
+        return []
 
     def _range(self, now, sess, bars, price):
         s = self.spec

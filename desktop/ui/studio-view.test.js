@@ -7,7 +7,7 @@ const dir = new URL('../../strategies/', import.meta.url);
 const files = readdirSync(dir).filter(f => f.endsWith('.json'));
 
 test('every shipped strategy survives the editor unchanged in meaning', () => {
-  assert.equal(files.length, 5);
+  assert.equal(files.length, 7);
   for (const f of files) {
     const s = JSON.parse(readFileSync(new URL(f, dir), 'utf8'));
     const back = formToSpec(specToForm(s));
@@ -44,4 +44,14 @@ test('result view', () => {
   assert.equal(v.strategies[0].pnl, '+$1\u00a0216');
   assert.equal(v.years[1].tone, 'down');
   assert.deepEqual(v.curve, [10000, 10010]);
+});
+
+test('a G3Po zone strategy survives form <-> file', () => {
+  const file = { name: 'g3po_bounce', sizing: { risk_pct: 0.25 }, days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+    entry: { type: 'zone', mode: 'sweep', from: '03:00', to: '15:00', min_strength: 0.6, tf_min: 15, refresh_min: 60, sweep_min: 30,
+      max_trades: 2, cooldown_min: 60, direction: 'long', zones: { pivotWidth: 3 } },
+    stop: { type: 'zone', buffer_atr: 0.5 }, target: { r: 2 }, exit_at: '16:00' };
+  const back = formToSpec(specToForm(file));
+  assert.deepEqual(back, file);
+  assert.match(describe(file), /зоны G3Po 03:00–15:00, ложный пробой/);
 });

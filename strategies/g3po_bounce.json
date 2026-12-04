@@ -1,0 +1,20 @@
+{
+  "name": "g3po_bounce",
+  "enabled": false,
+  "sizing": {"risk_pct": 0.25},
+  "days": ["mon", "tue", "wed", "thu", "fri"],
+  "entry": {
+    "type": "zone",
+    "mode": "bounce",
+    "from": "03:00",
+    "to": "15:00",
+    "min_strength": 0.6,
+    "tf_min": 15,
+    "refresh_min": 60,
+    "max_trades": 2,
+    "cooldown_min": 60
+  },
+  "stop": {"type": "zone", "buffer_atr": 0.5},
+  "target": {"r": 2.0},
+  "exit_at": "16:00"
+}

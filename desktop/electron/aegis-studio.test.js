@@ -61,3 +61,19 @@ test('backtest passes the options and reads the result file', async () => {
   assert.ok(args.includes('--file') && !args.includes('--strategies'));
   await assert.rejects(s.backtest({ history: path.join(root, 'nope.csv') }), /файл истории/);
 });
+
+test('shipped strategies are copied once; later additions reach old installs, deleted files stay deleted', async () => {
+  const { seedDefaults } = await import('./aegis-studio.js');
+  const fs = await import('node:fs'); const os = await import('node:os'); const p = await import('node:path');
+  const root = fs.mkdtempSync(p.join(os.tmpdir(), 'seed-'));
+  const defs = p.join(root, 'defs'), dir = p.join(root, 'strategies');
+  fs.mkdirSync(defs); fs.mkdirSync(dir);
+  for (const f of ['ny_orb15.json', 'g3po_bounce.json']) fs.writeFileSync(p.join(defs, f), '{}');
+  fs.writeFileSync(p.join(dir, 'ny_orb15.json'), '{"mine":1}'); // install from before .seeded
+  seedDefaults(dir, defs);
+  assert.equal(fs.readFileSync(p.join(dir, 'ny_orb15.json'), 'utf8'), '{"mine":1}');
+  assert.ok(fs.existsSync(p.join(dir, 'g3po_bounce.json')));
+  fs.unlinkSync(p.join(dir, 'g3po_bounce.json'));
+  seedDefaults(dir, defs);
+  assert.ok(!fs.existsSync(p.join(dir, 'g3po_bounce.json')));
+});
