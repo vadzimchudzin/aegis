@@ -66,7 +66,7 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     const r = await dialog.showOpenDialog(getWindow(), { title: 'Терминал MetaTrader 5 (terminal64.exe)', properties: ['openFile'], filters: [{ name: 'MetaTrader 5', extensions: ['exe'] }] });
     return r.canceled ? null : r.filePaths[0];
   });
-  handle('chart', value => chart.read({ tf: value.tf, count: value.count }));
+  handle('chart', value => chart.read({ tf: value.tf, count: value.count, footprint: value.footprint }));
   handle('start', options => trader.start(options));
   handle('stop', () => trader.stop());
   handle('pause', ({ paused }) => trader.pause(paused === true));

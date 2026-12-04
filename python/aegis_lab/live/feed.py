@@ -30,6 +30,7 @@ def read_request(path: pathlib.Path | None) -> dict:
                 want["tf"] = d["tf"]
             if isinstance(d.get("count"), int):
                 want["count"] = max(50, min(MAX_BARS, d["count"]))
+            want["footprint"] = bool(d.get("footprint"))
         except (OSError, ValueError):
             pass
     return want
@@ -67,7 +68,72 @@ def snapshot(mt5, symbol: str, offset_h: int, want: dict) -> dict:
     rates = mt5.copy_rates_from_pos(symbol, tf_const(mt5, want["tf"]), 0, want["count"])
     out["bars"] = [[int(r["time"]) - off, float(r["open"]), float(r["high"]), float(r["low"]),
                     float(r["close"]), int(r["tick_volume"])] for r in (rates if rates is not None else [])]
+    if want.get("footprint"):
+        try:
+            out["fp"] = tick_footprint(mt5, symbol, off, [b[0] for b in out["bars"]], TF_SECONDS.get(want["tf"], 300))
+        except Exception as e:  # a broker without tick history still gets candles
+            out["fp_problem"] = f"Тики недоступны: {e!r}"
     return out
+
+
+TF_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400}
+FP_BARS = 80          # footprint for the last bars only: ticks are heavy
+FP_MAX_SECONDS = 2 * 86400
+
+
+def footprint(ticks, bar_times, tf_seconds: int, step: float) -> dict:
+    """Ticks -> per-bar price levels with buy and sell volume, delta and cumulative delta.
+
+    MT5 CFD gold has no exchange volume, so each tick is classed by the tick rule on the bid: a rise
+    is a buy, a fall a sell, no change keeps the last side. Volume is the tick's own volume when the
+    broker sends one, otherwise 1 per tick. `ticks` is a sequence of (t, bid, volume) in NY seconds.
+    """
+    index = {t: i for i, t in enumerate(bar_times)}
+    rows: dict = {}
+    last, side = None, 1
+    for t, bid, vol in ticks:
+        if last is not None:
+            if bid > last:
+                side = 1
+            elif bid < last:
+                side = -1
+        last = bid
+        bt = int(t) - int(t) % tf_seconds
+        if bt not in index:
+            continue
+        lvl = round(round(bid / step) * step, 2)
+        bar = rows.setdefault(bt, {})
+        cell = bar.setdefault(lvl, [0, 0])
+        cell[0 if side > 0 else 1] += vol or 1
+    out, cum = [], 0
+    for bt in sorted(rows):
+        levels = sorted(([p, b, s] for p, (b, s) in rows[bt].items()), key=lambda x: x[0])
+        buy = sum(x[1] for x in levels)
+        sell = sum(x[2] for x in levels)
+        cum += buy - sell
+        poc = max(levels, key=lambda x: x[1] + x[2])[0] if levels else None
+        out.append({"t": bt, "buy": buy, "sell": sell, "delta": buy - sell, "cum": cum, "poc": poc, "levels": levels})
+    return {"step": step, "bars": out}
+
+
+def fp_step(tf_seconds: int) -> float:
+    return 0.1 if tf_seconds <= 60 else 0.25 if tf_seconds <= 300 else 0.5 if tf_seconds <= 1800 else 1.0
+
+
+def tick_footprint(mt5, symbol: str, off: int, bar_times, tf_seconds: int) -> dict | None:
+    if not bar_times or tf_seconds > 3600:
+        return None
+    times = bar_times[-FP_BARS:]
+    start = max(times[0], times[-1] + tf_seconds - FP_MAX_SECONDS)
+    frm = dt.datetime.fromtimestamp(start + off, dt.timezone.utc)
+    to = dt.datetime.fromtimestamp(times[-1] + tf_seconds + off + 60, dt.timezone.utc)
+    raw = mt5.copy_ticks_range(symbol, frm, to, mt5.COPY_TICKS_ALL)
+    if raw is None or len(raw) == 0:
+        return None
+    names = raw.dtype.names or ()
+    vol = "volume_real" if "volume_real" in names else ("volume" if "volume" in names else None)
+    ticks = ((int(r["time"]) - off, float(r["bid"]), float(r[vol]) if vol else 0.0) for r in raw if float(r["bid"]) > 0)
+    return footprint(ticks, [t for t in times if t >= start - start % tf_seconds], tf_seconds, fp_step(tf_seconds))
 
 
 def write(path: pathlib.Path, data: dict) -> None:

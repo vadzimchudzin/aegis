@@ -42,7 +42,7 @@ test('the chart feed starts with the account, follows the timeframe and restarts
   assert.equal(r.bars.length, 1);
   r = chart.read({ tf: 'H1' });
   assert.equal(r.ready, false);
-  assert.deepEqual(JSON.parse(readFileSync(chart.files.request, 'utf8')), { tf: 'H1', count: 600 });
+  assert.deepEqual(JSON.parse(readFileSync(chart.files.request, 'utf8')), { tf: 'H1', count: 600, footprint: false });
 
   account.save({ login: '8' });
   assert.equal(spawned.length, 2);

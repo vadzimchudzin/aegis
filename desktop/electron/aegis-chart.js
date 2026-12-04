@@ -85,7 +85,8 @@ export function createAegisChart({ command, args = [], cwd, dataDir, account, lo
     read(options = {}) {
       const tf = TIMEFRAMES.includes(options.tf) ? options.tf : want.tf;
       const count = Number.isInteger(options.count) ? Math.min(3000, Math.max(50, options.count)) : want.count;
-      if (tf !== want.tf || count !== want.count) { want = { tf, count }; writeRequest(); }
+      const footprint = options.footprint === undefined ? Boolean(want.footprint) : Boolean(options.footprint);
+      if (tf !== want.tf || count !== want.count || footprint !== Boolean(want.footprint)) { want = { tf, count, footprint }; writeRequest(); }
       const data = readJson(files.out);
       const fresh = Boolean(data?.written) && now() - Date.parse(data.written) < staleMs;
       if (fresh) { restarts = 0; problem = ''; }
@@ -95,7 +96,9 @@ export function createAegisChart({ command, args = [], cwd, dataDir, account, lo
         problem: problem || (fresh && !data.ok ? data.problem : '') || (!fresh && child ? 'Жду данные от MT5…' : ''),
         account: fresh ? data.account || null : null,
         tick: fresh ? data.tick || null : null,
-        bars: ready ? data.bars || [] : []
+        bars: ready ? data.bars || [] : [],
+        fp: ready && footprint ? data.fp || null : null,
+        fpProblem: ready && footprint ? data.fp_problem || '' : ''
       };
     }
   };

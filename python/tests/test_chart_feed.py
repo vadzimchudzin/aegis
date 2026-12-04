@@ -63,7 +63,7 @@ class ChartFeedTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             req = pathlib.Path(d) / "req.json"
             req.write_text(json.dumps({"tf": "H1", "count": 99_999}))
-            self.assertEqual(feed.read_request(req), {"tf": "H1", "count": feed.MAX_BARS})
+            self.assertEqual(feed.read_request(req), {"tf": "H1", "count": feed.MAX_BARS, "footprint": False})
             req.write_text(json.dumps({"tf": "W7"}))
             self.assertEqual(feed.read_request(req)["tf"], "M5")
 
@@ -112,3 +112,22 @@ class TradeMarksTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FootprintTests(unittest.TestCase):
+    def test_tick_rule_levels_delta_and_cumulative(self):
+        from aegis_lab.live.feed import footprint
+        ticks = [(0, 10.0, 0), (5, 10.1, 0), (10, 10.2, 0), (20, 10.1, 0), (30, 10.1, 0),  # bar 0
+                 (61, 10.0, 0), (70, 9.9, 2)]                                          # bar 60
+        fp = footprint(ticks, [0, 60], 60, 0.1)
+        b0, b1 = fp["bars"]
+        self.assertEqual((b0["buy"], b0["sell"]), (3, 2))  # first tick counts as buy, flat tick keeps sell
+        self.assertEqual(b0["delta"], 1)
+        self.assertEqual(b0["poc"], 10.1)
+        self.assertEqual(b1["delta"], -3)
+        self.assertEqual(b1["cum"], -2)
+        self.assertIn([10.1, 1, 2], b0["levels"])
+
+    def test_ticks_outside_the_bars_are_ignored(self):
+        from aegis_lab.live.feed import footprint
+        self.assertEqual(footprint([(500, 1.0, 0)], [0], 60, 0.1)["bars"], [])
