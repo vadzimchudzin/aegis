@@ -1,5 +1,5 @@
 // One view at a time: the rail switches between trading, strategies, agents and the G3Po module.
-const TITLES = { aegis: 'Торговля', studio: 'Стратегии', agents: 'Агенты', g3po: 'GOLD-3Po' };
+const TITLES = { aegis: 'Торговля', studio: 'Стратегии', agents: 'Агенты', g3po: 'GOLD-3Po', diag: 'Диагностика' };
 const nav = document.getElementById('railNav');
 
 export function show(view) {

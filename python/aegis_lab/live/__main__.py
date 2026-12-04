@@ -21,7 +21,8 @@ import time
 import urllib.request
 
 from .broker import MT5Broker, PaperBroker
-from .engine import Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
+from .guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
+from .engine import friday_close, load_news, Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
 
@@ -71,7 +72,9 @@ def read_control(path: pathlib.Path, trader: Trader) -> None:
     c.paused = bool(d.get("paused", False))
     if "quiet" in d:  # the app can change quiet hours without a restart
         try:
-            c.quiet = parse_quiet(d.get("quiet") or "")
+            fc = friday_close(d["friday_close"]) if "friday_close" in d else getattr(trader, "_friday", [])
+            trader._friday = fc
+            c.quiet = parse_quiet(d.get("quiet") or "") + fc
         except ValueError as e:
             print("WARNING:", e, flush=True)
     seq = d.get("seq")
@@ -129,6 +132,7 @@ def main() -> None:
     ap.add_argument("--password", default=os.environ.get("AEGIS_MT5_PASSWORD"))
     ap.add_argument("--server")
     ap.add_argument("--quiet", default="", help="New York hours with no trading, e.g. '22:00-02:00,12:30-13:00'")
+    ap.add_argument("--friday-close", default="", help="New York time on Friday to close everything before the weekend, e.g. 16:30")
     ap.add_argument("--path", help="terminal64.exe of the MT5 terminal to attach to")
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--server-offset", type=int, default=7, help="broker server time minus New York")
@@ -136,14 +140,19 @@ def main() -> None:
     ap.add_argument("--max-dd", type=float, default=25.0)
     ap.add_argument("--max-spread", type=float, default=1.5)
     ap.add_argument("--max-lots", type=float, default=5.0)
+    ap.add_argument("--weekly-loss", type=float, default=0.0, help="%%, 0 = off")
+    ap.add_argument("--monthly-loss", type=float, default=0.0, help="%%, 0 = off")
+    ap.add_argument("--news", help="calendar.csv: no entries around NFP, CPI and FOMC")
+    ap.add_argument("--news-minutes", type=int, default=15, help="minutes before and after an event")
     ap.add_argument("--status", help="write a status JSON here every minute (for the app)")
     ap.add_argument("--control", help="read pause / flatten / reset commands from this JSON")
     ap.add_argument("--strategies", help="folder of strategy files (default: the five built-in sleeves)")
     ap.add_argument("--shadow", help="folder of candidate strategies to forward-test on live bars, no orders")
+    ap.add_argument("--journal", help="hash-chained decision journal (JSONL), for audit and export")
     ap.add_argument("--allow-real", action="store_true", help="trade on a real (non-demo) account")
     a = ap.parse_args()
     lim = RiskLimits(daily_loss_pct=a.daily_loss, max_dd_pct=a.max_dd, max_spread=a.max_spread,
-                     max_lots=a.max_lots)
+                     max_lots=a.max_lots, weekly_loss_pct=a.weekly_loss, monthly_loss_pct=a.monthly_loss)
 
     if a.broker == "paper":
         if not a.replay:
@@ -153,7 +162,15 @@ def main() -> None:
             bars = [b for b in bars if b.t >= dt.datetime.fromisoformat(a.start)]
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
-        tr.control.quiet = parse_quiet(a.quiet)
+        tr._friday = friday_close(a.friday_close)
+    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
+    if a.journal:
+        from .audit import Journal
+        tr.journal = Journal(a.journal)
+    if a.news:
+        tr.control.news = load_news(a.news)
+        tr.control.news_before = tr.control.news_after = a.news_minutes
+        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
         replay(tr, br, bars, report_every_day=False)
         by = {}
         for c in br.closed:
@@ -181,9 +198,20 @@ def main() -> None:
     if not demo and not a.allow_real:
         raise SystemExit(f"account #{acc.login} on {acc.server} is not a demo account; "
                          f"pass --allow-real to trade it")
+    # One trader per account, across every AEGIS install on this machine.
+    import tempfile
+    lock = AccountLock(os.environ.get("AEGIS_LOCK_DIR") or tempfile.gettempdir(), int(acc.login))
+    lock.acquire()
+    import atexit
+    atexit.register(lock.release)
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
-    tr.control.quiet = parse_quiet(a.quiet)
+    tr._friday = friday_close(a.friday_close)
+    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
+    if a.news:
+        tr.control.news = load_news(a.news)
+        tr.control.news_before = tr.control.news_after = a.news_minutes
+        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
     status = pathlib.Path(a.status) if a.status else None
     control = pathlib.Path(a.control) if a.control else None
     extra = {"account": int(acc.login), "server": acc.server, "demo": demo, "scale": a.scale,
@@ -199,6 +227,7 @@ def main() -> None:
         print("WARNING:", clock, flush=True)
     post_report(f"Aegis trader started on {acc.server} #{acc.login} ({'demo' if demo else 'REAL'}), "
                 f"equity {br.equity():,.2f}, scale {a.scale}.")
+    exe = a.path or terminal_exe(mt5.terminal_info())
     last, fails = None, 0
     while True:
         now = ny_now()
@@ -229,8 +258,17 @@ def main() -> None:
                 if fails in (3, 30, 300):
                     post_report(f"Aegis: {msg}. Reconnecting to MT5.")
                 mt5.shutdown()
+                if should_restart(fails):
+                    post_report(f"Aegis: MT5 does not answer for {fails} min, restarting the terminal.")
+                    restart_terminal(exe, log=lambda s: print(s, flush=True))
+                    time.sleep(20)
                 time.sleep(min(30, 2 * fails))
-                mt5.initialize(**kw)
+                if mt5.initialize(**kw):
+                    wrong = same_account(mt5, acc.login)
+                    if wrong and not tr.control.paused:
+                        tr.control.paused = True
+                        extra["problems"].append(wrong)
+                        post_report(f"Aegis: {wrong}")
             if status:
                 write_status(status, tr, extra)
         if getattr(tr, "stop_requested", False):

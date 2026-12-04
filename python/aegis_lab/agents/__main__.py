@@ -34,7 +34,7 @@ import time
 
 from .llm import from_config, transcribe
 from .memory import Memory
-from .operator import Operator, Telegram, read_status, status_text
+from .operator import Operator, SilenceAlarm, Telegram, read_status, status_text
 from .repair import Repair
 
 
@@ -204,8 +204,12 @@ def main(argv=None) -> int:
                 wake.set()
                 return True
         return False
+    alarm = SilenceAlarm(float(cfg.get("silent_after", 120)))
     while True:
         s = read_status(status)
+        warn = alarm.check(s)
+        if warn:
+            notify(warn)
         ctx = (lambda: context_at(store, dt.datetime.now(dt.timezone.utc))) if store else None
         new = memory.observe(s, ctx) if memory and s else []
         for t in new:
