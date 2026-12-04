@@ -1,0 +1,80 @@
+{
+  "name": "aegis-desktop",
+  "productName": "AEGIS",
+  "version": "0.1.0",
+  "private": true,
+  "author": "AEGIS",
+  "type": "module",
+  "main": "electron/main.js",
+  "description": "AEGIS trading system: autotrader, strategy studio, agents; GOLD-3Po plugs in as a module",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test electron/*.test.js ui/*.test.js",
+    "check": "node -e \"for (const d of ['electron','ui']) for (const f of require('fs').readdirSync(d)) if (/\\.(c?js)$/.test(f)) require('child_process').execFileSync(process.execPath, ['--check', d + '/' + f], { stdio: 'inherit' })\"",
+    "dist:win": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.3.4",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.vadimchudin.aegis.desktop",
+    "productName": "AEGIS",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**/*.js",
+      "electron/preload.cjs",
+      "!electron/**/*.test.js",
+      "ui/**/*",
+      "!ui/**/*.test.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "release/aegis-runtime",
+        "to": "aegis-runtime"
+      },
+      {
+        "from": "../strategies",
+        "to": "aegis-strategies",
+        "filter": [
+          "*.json"
+        ]
+      },
+      {
+        "from": "build/aegis.ico",
+        "to": "aegis.ico"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/aegis.ico"
+    },
+    "artifactName": "AEGIS-Setup-${version}-${arch}.${ext}",
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "AEGIS",
+      "installerLanguages": [
+        "ru_RU",
+        "en_US"
+      ]
+    }
+  }
+}

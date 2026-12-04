@@ -1,0 +1,124 @@
+# Builds the AEGIS Windows installer from desktop/.
+# On main it also publishes a pre-release tagged desktop-v<version>.<run>.
+name: AEGIS desktop installer
+
+on:
+  push:
+    branches: [main, split]
+    paths:
+      - ".github/workflows/aegis-desktop.yml"
+      - "desktop/**"
+      - "python/aegis_lab/**"
+      - "strategies/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Read the version
+        id: version
+        working-directory: desktop
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "value=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Python tests
+        working-directory: python
+        run: |
+          python -m pip install --quiet numpy pandas tzdata
+          python -m unittest tests.test_live tests.test_live_hardening tests.test_studio tests.test_agents tests.test_lab tests.test_sentiment
+          if ($LASTEXITCODE -ne 0) { throw "Python tests failed." }
+
+      - name: Desktop tests
+        working-directory: desktop
+        run: |
+          npm install --no-audit --no-fund --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "npm install failed." }
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw "Desktop tests failed." }
+          npm run check
+          if ($LASTEXITCODE -ne 0) { throw "Syntax checks failed." }
+
+      - name: Build the trader backend
+        run: |
+          python -m pip install --quiet pyinstaller MetaTrader5
+          python -m PyInstaller --noconfirm --clean --onedir --console --name aegis-trader --paths python --hidden-import MetaTrader5 --collect-submodules aegis_lab --collect-all numpy --collect-data tzdata --distpath desktop/release/aegis-runtime --workpath desktop/release/aegis-build --specpath desktop/release desktop/aegis_trader.py
+          $exe = "desktop/release/aegis-runtime/aegis-trader/aegis-trader.exe"
+          if (-not (Test-Path $exe)) { throw "aegis-trader.exe was not created." }
+          $help = & $exe --help 2>&1 | Out-String
+          if ($help -notmatch '--control') { throw ("The packaged trader did not start: " + $help) }
+          $bt = & $exe backtest --help 2>&1 | Out-String
+          if ($bt -notmatch '--strategies') { throw ("The packaged backtest did not start: " + $bt) }
+
+      - name: Build the installer
+        working-directory: desktop
+        run: |
+          $html = Get-Content -LiteralPath ui/index.html -Raw -Encoding utf8
+          $build = "${{ steps.version.outputs.value }}.${{ github.run_number }}"
+          $html = [regex]::Replace($html, "СБОРКА <b>[^<]*</b>", "СБОРКА <b>$build</b>")
+          Set-Content -LiteralPath ui/index.html -Value $html -Encoding utf8 -NoNewline
+          npm run dist:win
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
+          $installer = Get-ChildItem -Path release -Filter "AEGIS-Setup*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "AEGIS-Setup.exe was not created." }
+          $named = $installer.Name -replace "Setup-${{ steps.version.outputs.value }}-", "Setup-$build-"
+          Rename-Item -LiteralPath $installer.FullName -NewName $named
+          $file = Join-Path release $named
+          $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$file.sha256" -Value "$hash  $named" -Encoding ascii
+
+      - name: Install and smoke-test
+        run: |
+          $installer = Get-ChildItem -Path desktop/release -Filter "AEGIS-Setup*.exe" | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP "AEGIS-Smoke"
+          $p = Start-Process -FilePath $installer.FullName -ArgumentList @("/S", "/D=$dir") -PassThru
+          if (-not $p.WaitForExit(120000)) { throw "Installation timed out." }
+          if ($p.ExitCode -ne 0) { throw ("Installer exit code " + $p.ExitCode) }
+          $app = Join-Path $dir "AEGIS.exe"
+          if (-not (Test-Path $app)) { throw "AEGIS.exe not installed." }
+          if (-not (Test-Path (Join-Path $dir "resources\aegis-runtime\aegis-trader\aegis-trader.exe"))) { throw "Trader missing in the install." }
+          if (-not (Test-Path (Join-Path $dir "resources\aegis-strategies\asia.json"))) { throw "Default strategies missing in the install." }
+          $out = Join-Path $env:RUNNER_TEMP "aegis-smoke.out"
+          $s = Start-Process -FilePath $app -ArgumentList @("--smoke-test") -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+          if (-not $s.WaitForExit(60000)) { Stop-Process -Id $s.Id -Force; throw "Smoke test timed out." }
+          $text = Get-Content $out -Raw
+          if ($s.ExitCode -ne 0 -or $text -notmatch "AEGIS_ELECTRON_SMOKE_OK") { throw ("Smoke test failed: " + $text + (Get-Content "$out.err" -Raw)) }
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AEGIS-Setup-${{ steps.version.outputs.value }}.${{ github.run_number }}
+          path: |
+            desktop/release/AEGIS-Setup-*.exe
+            desktop/release/AEGIS-Setup-*.exe.sha256
+          retention-days: 30
+
+      - name: Publish pre-release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-v${{ steps.version.outputs.value }}.${{ github.run_number }}
+          name: AEGIS Desktop v${{ steps.version.outputs.value }}.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          generate_release_notes: true
+          files: |
+            desktop/release/AEGIS-Setup-*.exe
+            desktop/release/AEGIS-Setup-*.exe.sha256
+          fail_on_unmatched_files: true
