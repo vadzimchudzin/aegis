@@ -29,6 +29,7 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, Notificati
   const chart = createAegisChart({ command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account, log: message => log('chart', message) });
   const trader = createAegisTrader({
     command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account,
+    newsFile: app.isPackaged ? path.join(process.resourcesPath, 'aegis-calendar.csv') : fileURLToPath(new URL('../../crates/aegis-core/data/calendar.csv', import.meta.url)),
     strategiesDir: studio.dir, shadowDir: path.join(userDataPath, 'shadow'),
     log: message => log('aegis', message)
   });

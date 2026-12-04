@@ -22,7 +22,7 @@ import urllib.request
 
 from .broker import MT5Broker, PaperBroker
 from .guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
-from .engine import Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
+from .engine import load_news, Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
 
@@ -137,6 +137,10 @@ def main() -> None:
     ap.add_argument("--max-dd", type=float, default=25.0)
     ap.add_argument("--max-spread", type=float, default=1.5)
     ap.add_argument("--max-lots", type=float, default=5.0)
+    ap.add_argument("--weekly-loss", type=float, default=0.0, help="%%, 0 = off")
+    ap.add_argument("--monthly-loss", type=float, default=0.0, help="%%, 0 = off")
+    ap.add_argument("--news", help="calendar.csv: no entries around NFP, CPI and FOMC")
+    ap.add_argument("--news-minutes", type=int, default=15, help="minutes before and after an event")
     ap.add_argument("--status", help="write a status JSON here every minute (for the app)")
     ap.add_argument("--control", help="read pause / flatten / reset commands from this JSON")
     ap.add_argument("--strategies", help="folder of strategy files (default: the five built-in sleeves)")
@@ -144,7 +148,7 @@ def main() -> None:
     ap.add_argument("--allow-real", action="store_true", help="trade on a real (non-demo) account")
     a = ap.parse_args()
     lim = RiskLimits(daily_loss_pct=a.daily_loss, max_dd_pct=a.max_dd, max_spread=a.max_spread,
-                     max_lots=a.max_lots)
+                     max_lots=a.max_lots, weekly_loss_pct=a.weekly_loss, monthly_loss_pct=a.monthly_loss)
 
     if a.broker == "paper":
         if not a.replay:
@@ -155,6 +159,10 @@ def main() -> None:
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
         tr.control.quiet = parse_quiet(a.quiet)
+    if a.news:
+        tr.control.news = load_news(a.news)
+        tr.control.news_before = tr.control.news_after = a.news_minutes
+        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
         replay(tr, br, bars, report_every_day=False)
         by = {}
         for c in br.closed:
@@ -191,6 +199,10 @@ def main() -> None:
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
     tr.control.quiet = parse_quiet(a.quiet)
+    if a.news:
+        tr.control.news = load_news(a.news)
+        tr.control.news_before = tr.control.news_after = a.news_minutes
+        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
     status = pathlib.Path(a.status) if a.status else None
     control = pathlib.Path(a.control) if a.control else None
     extra = {"account": int(acc.login), "server": acc.server, "demo": demo, "scale": a.scale,

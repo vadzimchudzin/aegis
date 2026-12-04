@@ -31,6 +31,8 @@ class RiskLimits:
     max_lots: float = 5.0  # all open and pending volume together
     asia_stop_pct: float = 2.0  # disaster stop on the stopless Asia position
     max_risk_pct: float = 1.0  # any one trade
+    weekly_loss_pct: float = 0.0  # 0 = off; over it: flatten and no entries until next week
+    monthly_loss_pct: float = 0.0  # 0 = off; over it: flatten and no entries until next month
 
 
 @dataclass
@@ -38,7 +40,11 @@ class RiskState:
     peak: float = 0.0
     day: Optional[str] = None
     day_start: float = 0.0
-    halted: str = ""  # "" | "day" | "dd"
+    halted: str = ""  # "" | "day" | "week" | "month" | "dd"
+    week: Optional[str] = None
+    week_start: float = 0.0
+    month: Optional[str] = None
+    month_start: float = 0.0
 
 
 class RiskManager:
@@ -47,10 +53,21 @@ class RiskManager:
 
     def update(self, now: dt.datetime, equity: float) -> Optional[str]:
         """Returns a reason to flatten everything, or None."""
-        day = session_of(now).isoformat()
+        sess = session_of(now)
+        day = sess.isoformat()
+        week = f"{sess.isocalendar()[0]}-W{sess.isocalendar()[1]:02d}"
+        month = sess.strftime("%Y-%m")
         if self.st.day != day:
             self.st.day, self.st.day_start = day, equity
             if self.st.halted == "day":
+                self.st.halted = ""
+        if self.st.week != week:
+            self.st.week, self.st.week_start = week, equity
+            if self.st.halted == "week":
+                self.st.halted = ""
+        if self.st.month != month:
+            self.st.month, self.st.month_start = month, equity
+            if self.st.halted == "month":
                 self.st.halted = ""
         self.st.peak = max(self.st.peak, equity)
         if self.st.halted:
@@ -58,6 +75,12 @@ class RiskManager:
         if equity < self.st.day_start * (1 - self.lim.daily_loss_pct / 100):
             self.st.halted = "day"
             return f"daily loss over {self.lim.daily_loss_pct}%"
+        if self.lim.weekly_loss_pct and equity < self.st.week_start * (1 - self.lim.weekly_loss_pct / 100):
+            self.st.halted = "week"
+            return f"weekly loss over {self.lim.weekly_loss_pct}%"
+        if self.lim.monthly_loss_pct and equity < self.st.month_start * (1 - self.lim.monthly_loss_pct / 100):
+            self.st.halted = "month"
+            return f"monthly loss over {self.lim.monthly_loss_pct}%"
         if equity < self.st.peak * (1 - self.lim.max_dd_pct / 100):
             self.st.halted = "dd"
             return f"drawdown over {self.lim.max_dd_pct}% from peak {self.st.peak:.0f}"
@@ -102,6 +125,9 @@ class Control:
     # quiet hours, New York time: [(start_minute, end_minute), ...]; a window may cross midnight.
     # Inside one nothing is open and nothing new is entered; trading resumes by itself after it.
     quiet: list = field(default_factory=list)
+    news: list = field(default_factory=list)  # [(New York time, event)], from load_news
+    news_before: int = 15  # minutes with no new entries before a top event
+    news_after: int = 15  # and after it; open trades keep their stops
 
 
 def parse_quiet(text: str) -> list:
@@ -121,6 +147,35 @@ def parse_quiet(text: str) -> list:
             raise ValueError(f"тихие часы: '{part}' вне суток или пустой интервал")
         out.append((ah * 60 + am, bh * 60 + bm))
     return out
+
+
+def load_news(path, min_importance: int = 3) -> list:
+    """calendar.csv (time = UTC epoch, event, importance) -> sorted New York datetimes of events
+    at or above `min_importance` (3: NFP, CPI, FOMC)."""
+    import csv
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                if int(r.get("importance") or 0) >= min_importance:
+                    t = dt.datetime.fromtimestamp(int(r["time"]), dt.timezone.utc).astimezone(ny)
+                    out.append((t.replace(tzinfo=None), r["event"]))
+    except (OSError, ValueError, KeyError):
+        return []
+    return sorted(out)
+
+
+def news_near(now: dt.datetime, news: list, before: int, after: int) -> Optional[str]:
+    """The event whose window [t - before, t + after] minutes holds `now`, or None."""
+    for t, name in news:
+        if t - dt.timedelta(minutes=before) <= now <= t + dt.timedelta(minutes=after):
+            return f"{name} {t:%H:%M}"
+        if t > now + dt.timedelta(minutes=before):
+            break
+    return None
 
 
 def in_quiet(now: dt.datetime, quiet: list) -> bool:
@@ -348,6 +403,10 @@ class Trader:
             self.book.pending.pop(it.sleeve, None)
             return
         block = self.risk.entry_block(self.b.spread())
+        ev = news_near(now, self.control.news, self.control.news_before, self.control.news_after) \
+            if self.control.news else None
+        if not block and ev:
+            block = f"news {ev}"
         if block:
             self._say(now, f"{it.sleeve}: skip entry, {block}",
                       {"kind": "skip", "sleeve": it.sleeve, "price": self.b.price(), "reason": block})
@@ -471,6 +530,10 @@ class Trader:
             "day_pct": (eq / st.day_start - 1) * 100 if st.day_start else 0.0,
             "dd_pct": (1 - eq / st.peak) * 100 if st.peak else 0.0,
             "size_mult": self.risk.size_mult(eq), "halted": st.halted, "quiet": bool(getattr(self, "_quiet", False)),
+            "news": news_near(self.last_step, self.control.news, self.control.news_before,
+                              self.control.news_after) if self.last_step and self.control.news else None,
+            "next_news": next((f"{n} {t:%m-%d %H:%M}" for t, n in self.control.news
+                               if self.last_step and t > self.last_step), None),
             "spread": self.b.spread(), "paused": self.control.paused,
             "limits": asdict(self.risk.lim),
             "sleeves": [{"name": s.name, "weight": s.weight,

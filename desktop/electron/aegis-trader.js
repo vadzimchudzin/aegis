@@ -17,7 +17,7 @@ export function traderPath(resources, exists = existsSync) {
   return found ?? path.join(resources, ...TRADER_LAYOUTS[0]);
 }
 
-const DEFAULTS = { wanted: false, scale: 1, allowReal: false, maxDd: 25, dailyLoss: 3, maxSpread: 1.5 };
+const DEFAULTS = { wanted: false, scale: 1, allowReal: false, maxDd: 25, dailyLoss: 3, maxSpread: 1.5, weeklyLoss: 0, monthlyLoss: 0, news: true, newsMinutes: 15 };
 const NOT_DEMO = /not a demo account/i;
 
 function readJson(file) {
@@ -35,7 +35,7 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
 }
 
-export function createAegisTrader({ command, args = [], cwd, dataDir, strategiesDir = null, shadowDir = null, account = null, log = () => {}, spawn = nodeSpawn,
+export function createAegisTrader({ command, args = [], cwd, dataDir, strategiesDir = null, shadowDir = null, account = null, newsFile = null, log = () => {}, spawn = nodeSpawn,
   now = () => Date.now(), isAlive = alive, staleMs = 150_000, restartMs = [5_000, 15_000, 60_000, 300_000],
   stopWaitMs = 90_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   mkdirSync(dataDir, { recursive: true });
@@ -58,6 +58,8 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
     return [...args, '--broker', 'mt5', '--status', files.status, '--control', files.control,
       '--state', files.state, '--scale', String(prefs.scale), '--max-dd', String(prefs.maxDd),
       '--daily-loss', String(prefs.dailyLoss), '--max-spread', String(prefs.maxSpread),
+      '--weekly-loss', String(prefs.weeklyLoss), '--monthly-loss', String(prefs.monthlyLoss),
+      ...(prefs.news && newsFile ? ['--news', newsFile, '--news-minutes', String(prefs.newsMinutes)] : []),
       ...(strategiesDir ? ['--strategies', strategiesDir] : []),
       ...(shadowDir ? ['--shadow', shadowDir] : []),
       ...(prefs.allowReal ? ['--allow-real'] : []),
@@ -164,6 +166,12 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
         const value = Number(options[key]);
         if (Number.isFinite(value) && value > 0) prefs[key] = value;
       }
+      // 0 switches a limit off
+      for (const [key, max] of [['weeklyLoss', 30], ['monthlyLoss', 50], ['newsMinutes', 120]]) {
+        const value = Number(options[key]);
+        if (options[key] !== undefined && options[key] !== '' && Number.isFinite(value) && value >= 0) prefs[key] = Math.min(value, max);
+      }
+      if (typeof options.news === 'boolean') prefs.news = options.news;
       prefs.scale = Math.min(Math.max(prefs.scale, 0.1), 3);
       prefs.wanted = true; problem = ''; restarts = 0;
       savePrefs();

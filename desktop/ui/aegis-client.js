@@ -5,7 +5,7 @@ import { sleeveView, statusView, money, pct } from './aegis-view.js';
 
 const bridge = window.goldAegis;
 const $ = id => document.getElementById(id);
-const FIELDS = { scale: 'aegisScale', maxDd: 'aegisMaxDd', dailyLoss: 'aegisDailyLoss', maxSpread: 'aegisMaxSpread' };
+const FIELDS = { scale: 'aegisScale', maxDd: 'aegisMaxDd', dailyLoss: 'aegisDailyLoss', maxSpread: 'aegisMaxSpread', weeklyLoss: 'aegisWeeklyLoss', monthlyLoss: 'aegisMonthlyLoss', newsMinutes: 'aegisNewsMinutes' };
 let last = null, busy = false, filled = false;
 
 function toast(text) {
@@ -42,6 +42,7 @@ function render(state) {
   if (!filled && state.prefs) {
     for (const [key, id] of Object.entries(FIELDS)) $(id).value = state.prefs[key];
     $('aegisAllowReal').checked = state.prefs.allowReal === true;
+    $('aegisNews').checked = state.prefs.news !== false;
     filled = true;
   }
 
@@ -98,7 +99,7 @@ async function act(name, fn, done) {
 }
 
 function options() {
-  const o = { allowReal: $('aegisAllowReal').checked };
+  const o = { allowReal: $('aegisAllowReal').checked, news: $('aegisNews').checked };
   for (const [key, id] of Object.entries(FIELDS)) o[key] = Number($(id).value);
   return o;
 }
