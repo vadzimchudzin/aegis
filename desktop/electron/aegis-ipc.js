@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { createAegisTrader, traderPath } from './aegis-trader.js';
 import { createAegisStudio } from './aegis-studio.js';
 import { createAegisAgents } from './aegis-agents.js';
+import { createAegisAccount } from './aegis-account.js';
+import { createAegisChart } from './aegis-chart.js';
 
 const HISTORY_FILTERS = [{ name: 'Минутки (CSV из MT5, parquet)', extensions: ['csv', 'txt', 'parquet'] }];
 
@@ -22,11 +24,20 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     defaultsDir: app.isPackaged ? path.join(process.resourcesPath, 'aegis-strategies') : fileURLToPath(new URL('../../strategies/', import.meta.url)),
     log: message => log('studio', message)
   });
+  const secureStore = safeStorage.isEncryptionAvailable();
+  const account = createAegisAccount({
+    dataDir: userDataPath,
+    encrypt: text => (secureStore ? `enc:${safeStorage.encryptString(text).toString('base64')}` : text),
+    decrypt: text => (text.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(text.slice(4), 'base64')) : text)
+  });
+  const chart = createAegisChart({ command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account, log: message => log('chart', message) });
   const trader = createAegisTrader({
-    command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath,
+    command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account,
     strategiesDir: studio.dir, shadowDir: path.join(userDataPath, 'shadow'),
     log: message => log('aegis', message)
   });
+  // A new login or terminal applies to a running trader at once: it restarts on the new account.
+  account.onChange(() => { if (trader.state().wanted) trader.restart('account changed'); });
   const secure = safeStorage.isEncryptionAvailable();
   const agents = createAegisAgents({
     command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath,
@@ -46,6 +57,13 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
   };
 
   handle('state', () => trader.state());
+  handle('account', () => account.get());
+  handle('account-save', value => account.save(value));
+  handle('account-pick-terminal', async () => {
+    const r = await dialog.showOpenDialog(getWindow(), { title: 'Терминал MetaTrader 5 (terminal64.exe)', properties: ['openFile'], filters: [{ name: 'MetaTrader 5', extensions: ['exe'] }] });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  handle('chart', value => chart.read({ tf: value.tf, count: value.count }));
   handle('start', options => trader.start(options));
   handle('stop', () => trader.stop());
   handle('pause', ({ paused }) => trader.pause(paused === true));
@@ -73,8 +91,9 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     return r.canceled ? null : r.filePaths[0];
   });
 
+  try { chart.start(); } catch (error) { log('chart', `start failed: ${error?.message || error}`); }
   try { trader.resume(); } catch (error) { log('aegis', `resume failed: ${error?.message || error}`); }
   try { agents.resume(); } catch (error) { log('agents', `resume failed: ${error?.message || error}`); }
-  app.on('will-quit', () => agents.shutdown());
-  return { trader, studio, agents };
+  app.on('will-quit', () => { agents.shutdown(); chart.stop(); });
+  return { trader, studio, agents, account, chart };
 }

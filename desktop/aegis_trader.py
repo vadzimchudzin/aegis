@@ -3,6 +3,7 @@
     aegis-trader.exe [trader options]            trade (see aegis_lab.live)
     aegis-trader.exe backtest [backtest options] backtest strategy files (see aegis_lab.studio)
     aegis-trader.exe agents --config FILE        trade memory, Telegram operator, repair agent
+    aegis-trader.exe feed --out FILE             chart candles, quote and account for the app
 """
 import pathlib
 import sys
@@ -18,6 +19,10 @@ def main(argv):
         from aegis_lab.studio.backtest import main as backtest
 
         return backtest(argv[1:])
+    if argv and argv[0] == "feed":
+        from aegis_lab.live.feed import main as feed
+
+        return feed(argv[1:])
     if argv and argv[0] == "agents":
         from aegis_lab.agents.__main__ import main as agents
 

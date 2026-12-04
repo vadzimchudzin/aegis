@@ -1,5 +1,5 @@
 // AEGIS desktop: the trading system. The autotrader, the strategy studio with backtests and the
-// agents (trade memory, Telegram operator, repair, research, the stalker swarm) run as their own
+// agents (trade memory, Telegram operator, repair, research, the news scanner) run as their own
 // Python processes; this shell starts, watches and commands them. GOLD-3Po is a separate product:
 // when it is installed, AEGIS plugs it in as its zones-and-footprint module (see g3po-module.js).
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
@@ -90,7 +90,7 @@ async function smokeTest() {
   const page = await net.fetch(`${ORIGIN}/`);
   const html = await page.text();
   if (!page.ok || !html.includes('aegisSuite') || !html.includes('g3poSuite')) throw new Error('The packaged UI is missing.');
-  for (const asset of ['/styles.css', '/aegis-client.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js']) {
+  for (const asset of ['/styles.css', '/workstation.css', '/theme-boot.js', '/aegis-client.js', '/chart-client.js', '/chart-view.js', '/chart-core.js', '/settings-client.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js']) {
     const r = await net.fetch(ORIGIN + asset);
     if (!r.ok) throw new Error(`UI asset ${asset} returned HTTP ${r.status}.`);
   }

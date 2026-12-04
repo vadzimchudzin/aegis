@@ -17,6 +17,9 @@ from typing import Dict, List, Optional
 from .broker import OZ_PER_LOT, Broker
 from .sleeves import Intent, Sleeve, SleeveState, session_of
 
+MARKS_KEPT = 2000  # decisions kept in the state file
+MARKS_SHOWN = 600  # decisions sent to the app's chart
+
 
 @dataclass
 class RiskLimits:
@@ -106,6 +109,8 @@ class Trader:
         self.control = Control()
         self.events: List[str] = []
         self.trades: List[dict] = []  # finished trades, newest last, for the trade memory
+        # every decision as a chart mark: when, what, at which price and why (the app draws these)
+        self.marks: List[dict] = []
         self._seen: dict = {}
         self.last_step: Optional[dt.datetime] = None
         self.last_bar: Optional[dt.datetime] = None
@@ -117,6 +122,7 @@ class Trader:
         if not self.path or not self.path.exists():
             return
         d = json.loads(self.path.read_text(encoding="utf-8"))
+        self.marks = list(d.get("marks", []))[-MARKS_KEPT:]
         self.risk.st = RiskState(**d.get("risk", {}))
         bk = d.get("book", {})
         self.book = Book(bk.get("pending", {}), bk.get("plan", {}), bk.get("managed", {}),
@@ -136,14 +142,20 @@ class Trader:
             x["session"] = x["session"].isoformat() if x["session"] else None
             sl[s.name] = x
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"risk": asdict(self.risk.st), "book": asdict(self.book), "sleeves": sl}), encoding="utf-8")
+        tmp.write_text(json.dumps({"risk": asdict(self.risk.st), "book": asdict(self.book), "sleeves": sl,
+                                   "marks": self.marks[-MARKS_KEPT:]}), encoding="utf-8")
         tmp.replace(self.path)
 
-    def _say(self, now, msg):
+    def _say(self, now, msg, mark: Optional[dict] = None):
         line = f"{now:%Y-%m-%d %H:%M} NY  {msg}"
         self.events.append(line)
         del self.events[:-500]
         self.log(line)
+        if mark:
+            m = {"t": now.isoformat(), "text": msg}
+            m.update({k: v for k, v in mark.items() if v is not None})
+            self.marks.append(m)
+            del self.marks[:-MARKS_KEPT]
 
     # ---------------------------------------------------------------- one minute
     def step(self, now: dt.datetime, bars) -> None:
@@ -163,7 +175,8 @@ class Trader:
         eq = self.b.equity()
         why = self.risk.update(now, eq)
         if why:
-            self._say(now, f"RISK: {why}. Flattening everything.")
+            self._say(now, f"RISK: {why}. Flattening everything.",
+                      {"kind": "risk", "price": self.b.price(), "reason": why})
             self.flatten(now)
         self._sweep(now)
         self._manage(now)
@@ -182,11 +195,13 @@ class Trader:
             for it in s.step(now, bars, price):
                 if it.kind in ("oco", "market"):
                     if c.paused:
-                        self._say(now, f"{it.sleeve}: skip entry, paused by a person")
+                        self._say(now, f"{it.sleeve}: skip entry, paused by a person",
+                                  {"kind": "skip", "sleeve": it.sleeve, "price": price, "reason": "пауза входов"})
                         continue
                     if not fresh:
                         self._say(now, f"{it.sleeve}: skip entry, no fresh bars "
-                                       f"(last {bars[-1].t if bars else 'none'})")
+                                       f"(last {bars[-1].t if bars else 'none'})",
+                                  {"kind": "skip", "sleeve": it.sleeve, "price": price, "reason": "нет свежих свечей"})
                         continue
                 self._apply(now, it)
         self.save()
@@ -238,7 +253,9 @@ class Trader:
             self.trades.append(t)
             del self.trades[:-200]
             pnl = f"{t['pnl']:+.2f}" if t["pnl"] is not None else "?"
-            self._say(now, f"{p.sleeve}: trade {pid} closed ({t['why']}), P/L {pnl}")
+            self._say(now, f"{p.sleeve}: trade {pid} closed ({t['why']}), P/L {pnl}",
+                      {"kind": "exit", "sleeve": p.sleeve, "side": p.side, "price": t["exit"], "entry": p.entry,
+                       "opened": t["opened"], "pnl": t["pnl"], "reason": t["why"], "id": pid})
         self._seen = live
 
     def _protect(self, now):
@@ -272,7 +289,8 @@ class Trader:
             for o in self.b.orders():
                 if o.sleeve == it.sleeve:
                     self.b.cancel(o.id)
-                    self._say(now, f"{it.sleeve}: cancel unfilled order ({it.reason})")
+                    self._say(now, f"{it.sleeve}: cancel unfilled order ({it.reason})",
+                              {"kind": "cancel", "sleeve": it.sleeve, "price": o.level, "reason": it.reason})
             self.book.pending.pop(it.sleeve, None)
             return
         if it.kind == "close":
@@ -284,12 +302,15 @@ class Trader:
             for p in self.b.positions():
                 if p.sleeve == it.sleeve:
                     self.b.close(p.id)
-                    self._say(now, f"{it.sleeve}: close {'long' if p.side > 0 else 'short'} ({it.reason})")
+                    self._say(now, f"{it.sleeve}: close {'long' if p.side > 0 else 'short'} ({it.reason})",
+                              {"kind": "close", "sleeve": it.sleeve, "side": p.side, "price": self.b.price(),
+                               "reason": it.reason})
             self.book.pending.pop(it.sleeve, None)
             return
         block = self.risk.entry_block(self.b.spread())
         if block:
-            self._say(now, f"{it.sleeve}: skip entry, {block}")
+            self._say(now, f"{it.sleeve}: skip entry, {block}",
+                      {"kind": "skip", "sleeve": it.sleeve, "price": self.b.price(), "reason": block})
             return
         eq = self.b.equity()
         mult = self.risk.size_mult(eq)
@@ -313,7 +334,9 @@ class Trader:
             if self.b.market(it.sleeve, it.side, lots, px - it.side * risk_oz):
                 self.book.plan[it.sleeve] = {"target_r": it.target_r, "be_r": it.be_r, "cap_pct": it.cap_pct,
                                              "stop_long": it.stop_long, "stop_short": it.stop_short}
-                self._say(now, f"{it.sleeve}: {'buy' if it.side > 0 else 'sell'} {lots:.2f} lots at ~{px:.2f} ({it.reason})")
+                self._say(now, f"{it.sleeve}: {'buy' if it.side > 0 else 'sell'} {lots:.2f} lots at ~{px:.2f} ({it.reason})",
+                          {"kind": "entry", "sleeve": it.sleeve, "side": it.side, "price": px, "lots": lots,
+                           "sl": px - it.side * risk_oz, "reason": it.reason, "risk_pct": pct * mult})
             return
         if it.kind == "market":
             px = self.b.price()
@@ -322,7 +345,9 @@ class Trader:
                 return
             sl = px * (1 - it.side * self.risk.lim.asia_stop_pct / 100)
             if self.b.market(it.sleeve, it.side, lots, sl):
-                self._say(now, f"{it.sleeve}: {'buy' if it.side > 0 else 'sell'} {lots:.2f} lots at ~{px:.2f} ({it.reason})")
+                self._say(now, f"{it.sleeve}: {'buy' if it.side > 0 else 'sell'} {lots:.2f} lots at ~{px:.2f} ({it.reason})",
+                          {"kind": "entry", "sleeve": it.sleeve, "side": it.side, "price": px, "lots": lots,
+                           "sl": sl, "reason": it.reason})
             return
         # OCO stop pair, sized on the wider leg so neither side risks more than risk_pct
         # a leg with level 0 is switched off (long-only or short-only strategies)
@@ -350,7 +375,9 @@ class Trader:
         self.book.pending[it.sleeve] = ids
         self.book.plan[it.sleeve] = {"target_r": it.target_r, "be_r": it.be_r, "cap_pct": it.cap_pct,
                                      "stop_long": it.stop_long, "stop_short": it.stop_short}
-        self._say(now, f"{it.sleeve}: OCO {lots:.2f} lots, buy {it.hi:.2f} / sell {it.lo:.2f} ({it.reason})")
+        self._say(now, f"{it.sleeve}: OCO {lots:.2f} lots, buy {it.hi:.2f} / sell {it.lo:.2f} ({it.reason})",
+                  {"kind": "order", "sleeve": it.sleeve, "hi": it.hi if use_long else None,
+                   "lo": it.lo if use_short else None, "lots": lots, "reason": it.reason, "risk_pct": pct * mult})
 
     def _manage(self, now):
         """OCO cancel, stop/target from the real fill, break-even."""
@@ -377,7 +404,9 @@ class Trader:
                 tp = p.entry + p.side * plan["target_r"] * risk
                 self.b.modify(p.id, sl, tp)
                 self.book.managed[key] = risk
-                self._say(now, f"{p.sleeve}: filled {'long' if p.side > 0 else 'short'} {p.lots:.2f} at {p.entry:.2f}, stop {sl:.2f}, target {tp:.2f}")
+                self._say(now, f"{p.sleeve}: filled {'long' if p.side > 0 else 'short'} {p.lots:.2f} at {p.entry:.2f}, stop {sl:.2f}, target {tp:.2f}",
+                          {"kind": "fill", "sleeve": p.sleeve, "side": p.side, "price": p.entry, "lots": p.lots,
+                           "sl": sl, "tp": tp, "id": p.id, "reason": "сработал стоп-ордер"})
                 continue
             be = plan.get("be_r") or 0
             risk = self.book.managed[key]
@@ -385,7 +414,9 @@ class Trader:
                 best = last[-1].h if p.side == 1 else last[-1].l
                 if p.side * (best - p.entry) >= be * risk:
                     self.b.modify(p.id, p.entry, p.tp)
-                    self._say(now, f"{p.sleeve}: stop to break-even at {p.entry:.2f}")
+                    self._say(now, f"{p.sleeve}: stop to break-even at {p.entry:.2f}",
+                              {"kind": "be", "sleeve": p.sleeve, "side": p.side, "price": p.entry, "id": p.id,
+                               "reason": f"цена прошла {be:g}R"})
         live = {str(p.id) for p in pos}
         self.book.managed = {k: v for k, v in self.book.managed.items() if k in live}
 
@@ -410,6 +441,7 @@ class Trader:
             "positions": [dict(asdict(p), opened=p.opened.isoformat()) for p in self.b.positions()],
             "events": self.events[-60:],
             "trades": self.trades[-50:],
+            "marks": self.marks[-MARKS_SHOWN:],
         }
 
     # ---------------------------------------------------------------- report

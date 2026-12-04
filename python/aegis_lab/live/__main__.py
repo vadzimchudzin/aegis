@@ -123,6 +123,7 @@ def main() -> None:
     ap.add_argument("--login", type=int)
     ap.add_argument("--password", default=os.environ.get("AEGIS_MT5_PASSWORD"))
     ap.add_argument("--server")
+    ap.add_argument("--path", help="terminal64.exe of the MT5 terminal to attach to")
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--server-offset", type=int, default=7, help="broker server time minus New York")
     ap.add_argument("--daily-loss", type=float, default=3.0)
@@ -161,7 +162,7 @@ def main() -> None:
         raise SystemExit(f"New York time zone unavailable ({e!r}): pip install tzdata")
     import MetaTrader5 as mt5
 
-    kw = {k: v for k, v in (("login", a.login), ("password", a.password), ("server", a.server)) if v}
+    kw = {k: v for k, v in (("login", a.login), ("password", a.password), ("server", a.server), ("path", a.path)) if v}
     if not mt5.initialize(**kw):
         raise SystemExit(f"MT5 initialize failed: {mt5.last_error()}")
     acc = mt5.account_info()

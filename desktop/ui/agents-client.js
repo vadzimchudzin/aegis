@@ -43,7 +43,7 @@ function renderSwarm(st) {
   const status = swarmStatus(sw, { enabled, running });
   const pill = $('swarmPill'); pill.textContent = status.text; pill.dataset.tone = status.tone || 'flat';
   $('swarmDetail').textContent = status.detail;
-  const tg = $('swarmToggle'); tg.textContent = enabled ? 'Выключить рой' : 'Включить рой'; tg.setAttribute('aria-pressed', String(enabled));
+  const tg = $('swarmToggle'); tg.textContent = enabled ? 'Выключить сканер' : 'Включить сканер'; tg.setAttribute('aria-pressed', String(enabled));
   $('swarmNow').disabled = !enabled || !running || Boolean(sw?.busy);
   $('swarmNow').textContent = sw?.busy ? 'Собирают…' : 'Собрать сейчас';
   const last = (sw?.history || []).filter(p => p?.impact != null || p?.tone != null).slice(-1)[0];
@@ -56,7 +56,7 @@ function renderSwarm(st) {
   $('swarmSpark').classList.toggle('empty', !sp.path);
   const rated = $('swarmRated'); rated.replaceChildren();
   const rows = ratedRows(sw?.rated, 6);
-  if (!rows.length) rated.append(el('div', 'research-meta', !enabled ? 'Рой выключен.' : st?.settings?.modelName ? 'Оценок пока нет: ждём новые новости.' : 'Оценки появятся, когда подключена модель (блок 04).'));
+  if (!rows.length) rated.append(el('div', 'research-meta', !enabled ? 'Сканер выключен.' : st?.settings?.modelName ? 'Оценок пока нет: ждём новые новости.' : 'Оценки появятся, когда подключена модель (Настройки → Агенты и модели).'));
   for (const r of rows) {
     const row = el('div', 'swarm-story'); row.title = r.why ? `${r.why}${r.by ? ` · ${r.by}` : ''}` : r.by;
     row.append(el('b', `swarm-chip ${r.tone}`, r.chip), el('span', '', r.title));
@@ -110,7 +110,7 @@ async function act(fn) {
 if ($('agentsSuite')) {
   if (!bridge) {
     render({ settings: {}, running: false });
-    const p = $('agentsProblem'); p.hidden = false; p.textContent = 'Агенты работают в настольном приложении GOLD-3Po.';
+    const p = $('agentsProblem'); p.hidden = false; p.textContent = 'Агенты работают в настольном приложении AEGIS.';
     for (const id of ['agentsStart', 'agentsSave', 'agentsFolder', 'agentsHistory', 'agentsResearch', 'swarmNow', 'swarmToggle', 'swarmCheck']) $(id).disabled = true;
   } else {
     $('agentsSave').addEventListener('click', () => act(async () => {
