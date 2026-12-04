@@ -21,6 +21,13 @@ export function openSettings(pane = 'account') {
   for (const p of dialog.querySelectorAll('.settings-pane')) p.hidden = p.dataset.pane !== pane;
   if (!dialog.open) dialog.showModal();
   if (pane === 'account') void loadAccount();
+  if (pane === 'system') void loadSystem();
+}
+
+async function loadSystem() {
+  const f = document.getElementById('systemForm');
+  if (!bridge?.system || !f) return;
+  try { const s = await bridge.system(); f.elements.autostart.checked = s.autostart; f.elements.notify.checked = s.notify; } catch (error) { toast(clean(error)); }
 }
 
 async function loadAccount() {
@@ -83,6 +90,8 @@ if (dialog) {
       for (const x of form.elements) if (x.name) values[x.name] = x.value;
       try {
         await bridge.saveAccount(values);
+        const sf = document.getElementById('systemForm');
+        if (sf && bridge.saveSystem) await bridge.saveSystem({ autostart: sf.elements.autostart.checked, notify: sf.elements.notify.checked });
         loaded = false; await loadAccount();
         toast('Настройки сохранены');
       } catch (error) { toast(clean(error)); }

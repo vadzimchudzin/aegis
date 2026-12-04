@@ -2,7 +2,7 @@
 // agents (trade memory, Telegram operator, repair, research, the news scanner) run as their own
 // Python processes; this shell starts, watches and commands them. GOLD-3Po is a separate product:
 // when it is installed, AEGIS plugs it in as its zones-and-footprint module (see g3po-module.js).
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, Notification, protocol, safeStorage, screen, shell } from 'electron';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -84,7 +84,8 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, target) => {
     if (!isOwnUrl(target)) event.preventDefault();
   });
-  mainWindow.once('ready-to-show', () => mainWindow.show());
+  // Started by Windows at login (--hidden): the trader resumes, the window waits in the taskbar.
+  mainWindow.once('ready-to-show', () => { if (process.argv.includes('--hidden')) mainWindow.showInactive(), mainWindow.minimize(); else mainWindow.show(); });
   mainWindow.on('closed', () => { mainWindow = null; });
   return mainWindow.loadURL(`${ORIGIN}/`);
 }
@@ -111,7 +112,7 @@ app.whenReady().then(async () => {
   app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
   panels = createPanels({ BrowserWindow, screen, getMain: () => mainWindow, origin: ORIGIN, isOwnUrl,
     preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)) });
-  registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow: () => mainWindow, allowed, log, panels });
+  registerAegisIpc({ app, ipcMain, dialog, safeStorage, Notification, userDataPath, getWindow: () => mainWindow, allowed, log, panels });
   registerG3poIpc();
   await createWindow();
 }).catch(error => {

@@ -8,10 +8,11 @@ import { createAegisStudio } from './aegis-studio.js';
 import { createAegisAgents } from './aegis-agents.js';
 import { createAegisAccount } from './aegis-account.js';
 import { createAegisChart } from './aegis-chart.js';
+import { createAegisSystem } from './aegis-system.js';
 
 const HISTORY_FILTERS = [{ name: 'Минутки (CSV из MT5, parquet)', extensions: ['csv', 'txt', 'parquet'] }];
 
-export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow, allowed, log, panels = null }) {
+export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, Notification = null, userDataPath, getWindow, allowed, log, panels = null }) {
   // Packaged: the PyInstaller build of desktop/aegis_trader.py. From a checkout: the repo's own
   // python/aegis_lab through the same entry point (AEGIS_PYTHON overrides py.exe -3.10).
   const repoPython = fileURLToPath(new URL('../../python/', import.meta.url));
@@ -54,7 +55,16 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     return r.canceled ? null : r.filePaths[0];
   };
 
+  const system = createAegisSystem({
+    app, dataDir: userDataPath, log: message => log('system', message),
+    notify: e => { if (Notification?.isSupported?.()) new Notification({ title: e.title, body: e.body, urgency: e.urgent ? 'critical' : 'normal' }).show(); }
+  });
+  // Notifications must not depend on the window polling: read the trader every 5 s.
+  const watchTimer = setInterval(() => { try { system.watch(trader.state()); } catch { /* next tick */ } }, 5_000);
+  watchTimer.unref?.();
   handle('state', () => trader.state());
+  handle('system', () => system.get());
+  handle('system-save', value => system.save(value));
   handle('account', () => account.get());
   handle('account-save', value => account.save(value));
   handle('account-pick-terminal', async () => {
@@ -104,6 +114,6 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
   try { chart.start(); } catch (error) { log('chart', `start failed: ${error?.message || error}`); }
   try { trader.resume(); } catch (error) { log('aegis', `resume failed: ${error?.message || error}`); }
   try { agents.resume(); } catch (error) { log('agents', `resume failed: ${error?.message || error}`); }
-  app.on('will-quit', () => { agents.shutdown(); chart.stop(); });
-  return { trader, studio, agents, account, chart };
+  app.on('will-quit', () => { clearInterval(watchTimer); agents.shutdown(); chart.stop(); });
+  return { trader, studio, agents, account, chart, system };
 }
