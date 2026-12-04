@@ -21,7 +21,7 @@ test('the scene puts positioning sources first, keeps them on the unit ring and 
 
 test('a switched-off swarm or stopped agents draw no stalkers and say why', () => {
   assert.equal(swarmScene(sw, { enabled: false, running: true }).stalkers, 0);
-  assert.equal(swarmStatus(sw, { enabled: false, running: true }).text, 'Рой выключен');
+  assert.equal(swarmStatus(sw, { enabled: false, running: true }).text, 'Сканер выключен');
   assert.equal(swarmStatus(sw, { enabled: true, running: false }).text, 'Агенты остановлены');
   assert.equal(swarmStatus(null, { enabled: true, running: true }).text, 'Ждёт первого сбора');
 });
@@ -31,7 +31,7 @@ test('status counts failed sources and the time to the next run', () => {
   assert.equal(st.text, 'Работает, 1 с ошибкой');
   assert.match(st.detail, /источников 3\/4/);
   assert.match(st.detail, /следующий через 23 мин/);
-  assert.equal(swarmStatus({ ...sw, busy: true }, { enabled: true, running: true }).text, 'Сталкеры собирают…');
+  assert.equal(swarmStatus({ ...sw, busy: true }, { enabled: true, running: true }).text, 'Идёт сбор…');
   const dead = { sources: { cot: { ok: false }, retail: { ok: false } } };
   assert.equal(swarmStatus(dead, { enabled: true, running: true }).tone, 'down');
 });
@@ -54,7 +54,7 @@ test('sparkline breaks at missing points and needs two values', () => {
 
 test('rated stories, source chips and feed checks read well', () => {
   const r = ratedRows(sw.rated);
-  assert.deepEqual(r[0], { title: 'Fed signals cut', why: 'ставки вниз', by: 'сталкер 3', chip: '+2', tone: 'up' });
+  assert.deepEqual(r[0], { title: 'Fed signals cut', why: 'ставки вниз', by: 'оценщик 3', chip: '+2', tone: 'up' });
   assert.equal(r[1].chip, '−1');
   const chips = sourceChips(sw);
   assert.equal(chips.find(c => c.key === 'news:kitco').title, 'HTTPError 404');

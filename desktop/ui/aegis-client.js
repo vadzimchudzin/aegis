@@ -23,6 +23,8 @@ function el(tag, cls, text) {
 
 function render(state) {
   last = state;
+  window.aegisLastState = state;
+  window.dispatchEvent(new CustomEvent('aegis:state', { detail: state }));
   const v = statusView(state);
   $('aegisState').textContent = v.label;
   $('aegisPill').dataset.tone = v.tone;
@@ -56,9 +58,7 @@ function render(state) {
   document.querySelector('.aegis-meter .m10')?.style.setProperty('left', `${10 / limit * 100}%`);
   document.querySelector('.aegis-meter .m15')?.style.setProperty('left', `${15 / limit * 100}%`);
   if (s.limits) {
-    $('aegisRiskNote').textContent = `Дневной убыток ${s.limits.daily_loss_pct}% — закрыть всё до следующей сессии. `
-      + `Просадка ${(s.limits.dd_ladder || []).map(x => x[0]).join(' / ')}% — размер ${(s.limits.dd_ladder || []).map(x => '×' + x[1]).join(' / ')}. `
-      + `Просадка ${s.limits.max_dd_pct}% — стоп до вашего решения. Спред шире $${s.limits.max_spread} — без новых входов.`;
+    $('aegisRiskNote').textContent = `Лимиты: день −${s.limits.daily_loss_pct}% · просадка ${(s.limits.dd_ladder || []).map(x => x[0] + '% ×' + x[1]).join(', ')} · стоп ${s.limits.max_dd_pct}% · спред до $${s.limits.max_spread}`;
   }
 
   const list = $('aegisSleeves'); list.replaceChildren();
@@ -86,7 +86,7 @@ function render(state) {
   if (!pos.children.length) pos.append(el('div', 'research-meta', 'Открытых позиций и ордеров нет.'));
   const log = $('aegisLog'); log.replaceChildren();
   for (const line of (s.events || []).slice(-40).reverse()) log.append(el('div', 'aegis-log-row', line));
-  if (!log.children.length) log.append(el('div', 'research-meta', 'Журнал пуст. Здесь появятся входы, выходы и решения риск-менеджера.'));
+  if (!log.children.length) log.append(el('div', 'research-meta', 'Журнал пуст.'));
 }
 
 async function act(name, fn, done) {
@@ -131,7 +131,7 @@ async function poll() {
 
 if (document.getElementById('aegisSuite')) {
   if (!bridge) {
-    render({ wanted: false, running: false, paused: false, problem: 'Автотрейдер работает только в настольном приложении GOLD-3Po для Windows.', status: null });
+    render({ wanted: false, running: false, paused: false, problem: 'Автотрейдер работает в настольном приложении AEGIS для Windows.', status: null });
     for (const id of ['aegisStart', 'aegisStop', 'aegisPause', 'aegisFlatten']) $(id).disabled = true;
   } else {
     bind();

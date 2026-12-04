@@ -1,0 +1,96 @@
+/* AEGIS workstation: one screen around the chart. Loaded after styles.css; both looks (glass,
+   terminal) and both themes come from the same tokens. Terminal rules start with
+   html[data-style="terminal"]. */
+.view[hidden]{display:none!important}
+.main-content{max-width:none}
+.topbar{height:56px}
+.topbar-right .aegis-pill{margin-left:0}
+.account-chip{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--v-fill);color:var(--text);font:10px var(--mono);cursor:pointer}
+.account-chip i{width:7px;height:7px;border-radius:50%;background:var(--muted-3)}
+.account-chip[data-tone="ok"] i{background:var(--cyan)}.account-chip[data-tone="real"] i{background:var(--red)}.account-chip[data-tone="warn"] i{background:var(--gold)}
+.account-chip:hover{border-color:var(--line-strong)}
+
+.trade-view{padding-top:12px}
+.trade-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:minmax(460px,calc(100vh - 330px)) 230px;gap:12px}
+.chart-panel{display:flex;flex-direction:column;min-height:0;grid-column:1;grid-row:1}
+.trade-side{grid-column:2;grid-row:1/3;display:flex;flex-direction:column;gap:12px;min-height:0;overflow:auto}
+.journal-panel{grid-column:1;grid-row:2;display:flex;flex-direction:column;min-height:0;padding:12px 14px}
+
+.chart-toolbar{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.chart-toggles{display:flex;gap:4px;flex-wrap:wrap}
+.chart-toggles button{height:24px;padding:0 9px;border:1px solid var(--line);border-radius:999px;background:transparent;color:var(--muted);font:9px var(--mono);cursor:pointer}
+.chart-toggles button[aria-pressed="true"]{color:var(--text);background:var(--v-fill-strong);border-color:var(--line-strong)}
+.chart-quote{margin-left:auto;display:flex;align-items:center;gap:14px;font:9px var(--mono);color:var(--muted)}
+.chart-quote b{color:var(--text);font-weight:500}
+.chart-price b{font-size:13px}.chart-price small{margin-left:6px;color:var(--muted)}
+.chart-wrap{position:relative;flex:1;min-height:0;background:var(--chart-bg,transparent)}
+.chart-wrap canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:crosshair;touch-action:none}
+.chart-tip{position:absolute;z-index:3;max-width:300px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:10px;background:var(--panel-solid,#161616);color:var(--text);font:10px/1.5 var(--mono);pointer-events:none;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.chart-tip strong{display:block;margin-bottom:2px;font-size:11px}
+.chart-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);font:11px var(--mono)}
+.chart-empty[hidden]{display:none}
+
+.side-block{padding:12px 14px}
+.side-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:8px}
+.side-head h3{margin:0;font-size:12px;font-weight:600}
+.side-head .research-meta{font-size:8px;text-align:right}
+.side-actions{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.side-actions .research-button{width:100%}
+.trade-side .aegis-stats{grid-template-columns:1fr 1fr 1fr;gap:10px 8px;padding:12px 0 8px}
+.trade-side .aegis-stats span{font-size:8px}.trade-side .aegis-stats b{font-size:12px}
+.trade-side .aegis-sleeve-list,.trade-side .aegis-positions{gap:4px}
+
+.decision-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.decision-row{display:grid;grid-template-columns:84px 140px 210px 130px minmax(0,1fr);gap:10px;align-items:center;width:100%;padding:5px 6px;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--text);font:10px var(--mono);text-align:left;cursor:pointer}
+.decision-row:hover{background:var(--v-fill)}
+.decision-row .time,.decision-row .sleeve{color:var(--muted)}
+.decision-row .sleeve,.decision-row .price{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.decision-row .why{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.decision-row.long .kind{color:var(--cyan)}.decision-row.short .kind{color:var(--red)}
+.decision-row.win .price{color:var(--cyan)}.decision-row.loss .price{color:var(--red)}
+.decision-row.k-skip .kind,.decision-row.k-cancel .kind{color:var(--muted)}
+.decision-row.k-order .kind{color:var(--alert,#e0a43a)}.decision-row.k-risk .kind{color:var(--red)}
+.raw-log{margin-top:8px}.raw-log summary{cursor:pointer;color:var(--muted);font:9px var(--mono)}
+.raw-log .aegis-log{max-height:160px;overflow:auto}
+
+.research-suite-heading h2{font-size:14px;margin:0;font-weight:600}
+.research-module-title h3{margin:0}
+
+.settings-dialog{width:min(980px,calc(100vw - 40px));height:min(680px,calc(100vh - 40px));padding:0;border:1px solid var(--line);border-radius:var(--v-radius,16px);background:var(--panel);color:var(--text);box-shadow:var(--v-shadow);backdrop-filter:blur(28px) saturate(1.2);-webkit-backdrop-filter:blur(28px) saturate(1.2);overflow:hidden}
+.settings-dialog[open]{display:flex;flex-direction:column}
+.settings-dialog::backdrop{background:rgba(0,0,0,.35);backdrop-filter:blur(3px)}
+.settings-shell{flex:1;min-height:0;display:grid;grid-template-columns:200px minmax(0,1fr)}
+.settings-nav{display:flex;flex-direction:column;gap:2px;padding:16px 10px;border-right:1px solid var(--line)}
+.settings-title{padding:0 10px 12px;font-size:13px;font-weight:600}
+.settings-nav button{transition:none;height:32px;padding:0 10px;border:0;border-radius:8px;background:transparent;color:var(--muted);font:12px var(--sans,inherit);text-align:left;cursor:pointer}
+.settings-nav button:hover{background:var(--v-fill);color:var(--text)}
+.settings-nav button.on{background:var(--v-fill-strong);color:var(--text);font-weight:600}
+.settings-body{overflow:auto;padding:18px 22px}
+.settings-pane h3{margin:0 0 6px;font-size:14px}
+.settings-pane>p{margin:0 0 14px;max-width:640px;line-height:1.5}
+.settings-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px}
+.settings-fields label{font-size:9px}
+.settings-fields input,.settings-fields select,.settings-fields textarea{width:100%;height:32px;padding:0 10px;font:11px var(--mono)}
+.settings-fields textarea{height:auto;padding:8px 10px}
+.settings-wide,.settings-fields .agents-wide,.settings-fields .agents-check{grid-column:1/-1}
+.field-row{display:flex;gap:6px}.field-row input{flex:1}
+.settings-pane .setup-with-settings{margin-top:12px}
+.account-card{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.account-card .detail-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.account-card .aegis-problem{margin-top:8px}
+.settings-choice{display:flex;align-items:center;gap:16px;margin:10px 0}
+.settings-choice>span{width:80px;color:var(--muted);font:10px var(--mono)}
+.settings-choice .segmented button{padding:6px 14px;font-size:10px}
+.settings-choice .segmented button.selected{background:var(--seg-on,var(--v-fill-strong));color:var(--text)}
+.settings-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+.settings-foot .research-meta{margin-right:auto}
+
+.swarm-legend .dust{display:none}
+
+html[data-style="terminal"] .chart-toggles button{border-radius:3px}
+html[data-style="terminal"] .account-chip{border-radius:3px}
+html[data-style="terminal"] .settings-dialog{border-radius:6px;backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--panel-solid)}
+html[data-style="terminal"] .chart-tip{border-radius:3px}
+html[data-style="terminal"] .settings-nav button{border-radius:3px}
+
+@media(max-width:1180px){.trade-grid{grid-template-columns:1fr;grid-template-rows:520px auto auto}.trade-side{grid-column:1;grid-row:3;overflow:visible}.journal-panel{grid-row:2;height:260px}}

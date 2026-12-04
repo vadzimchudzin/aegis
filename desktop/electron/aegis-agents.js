@@ -18,7 +18,7 @@ export const AGENT_DEFAULTS = {
 // setting -> [label, min, max]
 const NUMBERS = {
   researchEvery: ['Исследование раз в N дней', 1, 90], demoSessions: ['Проверка на живых данных, сессий', 5, 60],
-  stalkersEvery: ['Сталкеры раз в N минут', 5, 1440], stalkersCount: ['Число сталкеров', 1, 16]
+  stalkersEvery: ['Сканер новостей: раз в N минут', 5, 1440], stalkersCount: ['Оценщиков с моделью', 1, 16]
 };
 
 // "name https://..." or just "https://..." per line -> {name: url}
@@ -177,7 +177,7 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
     },
     swarmNow() {
       if (!child) throw new Error('Сначала запустите агентов.');
-      if (!settings.stalkers) throw new Error('Рой выключен: включите его.');
+      if (!settings.stalkers) throw new Error('Сканер новостей выключен: включите его.');
       writeJson(files.swarmRequest, { at: new Date(now()).toISOString() });
       return state();
     },

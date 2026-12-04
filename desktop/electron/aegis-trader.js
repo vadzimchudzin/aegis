@@ -35,7 +35,7 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
 }
 
-export function createAegisTrader({ command, args = [], cwd, dataDir, strategiesDir = null, shadowDir = null, log = () => {}, spawn = nodeSpawn,
+export function createAegisTrader({ command, args = [], cwd, dataDir, strategiesDir = null, shadowDir = null, account = null, log = () => {}, spawn = nodeSpawn,
   now = () => Date.now(), isAlive = alive, staleMs = 150_000, restartMs = [5_000, 15_000, 60_000, 300_000],
   stopWaitMs = 90_000, setTimer = setTimeout, clearTimer = clearTimeout }) {
   mkdirSync(dataDir, { recursive: true });
@@ -60,7 +60,8 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
       '--daily-loss', String(prefs.dailyLoss), '--max-spread', String(prefs.maxSpread),
       ...(strategiesDir ? ['--strategies', strategiesDir] : []),
       ...(shadowDir ? ['--shadow', shadowDir] : []),
-      ...(prefs.allowReal ? ['--allow-real'] : [])];
+      ...(prefs.allowReal ? ['--allow-real'] : []),
+      ...(account ? account.args() : [])];
   }
 
   // The Telegram operator writes the same file. Pick up its pause before writing, so a later
@@ -86,7 +87,7 @@ export function createAegisTrader({ command, args = [], cwd, dataDir, strategies
     sendControl();
     const out = openSync(files.log, 'a');
     try {
-      child = spawn(command, argv(), { cwd, windowsHide: true, detached: true, stdio: ['ignore', out, out] });
+      child = spawn(command, argv(), { cwd, windowsHide: true, detached: true, stdio: ['ignore', out, out], env: { ...process.env, ...(account ? account.env() : {}) } });
     } catch (error) {
       closeSync(out);
       problem = `Не удалось запустить автотрейдер: ${error?.message || command}`;

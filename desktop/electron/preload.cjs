@@ -6,7 +6,11 @@ contextBridge.exposeInMainWorld('goldAegis', Object.freeze({
   stop: () => ipcRenderer.invoke('aegis:stop'),
   pause: paused => ipcRenderer.invoke('aegis:pause', { paused: paused === true }),
   flatten: () => ipcRenderer.invoke('aegis:flatten'),
-  resetHalt: () => ipcRenderer.invoke('aegis:reset-halt')
+  resetHalt: () => ipcRenderer.invoke('aegis:reset-halt'),
+  account: () => ipcRenderer.invoke('aegis:account'),
+  saveAccount: values => ipcRenderer.invoke('aegis:account-save', JSON.parse(JSON.stringify(values || {}))),
+  pickTerminal: () => ipcRenderer.invoke('aegis:account-pick-terminal'),
+  chart: (tf, count) => ipcRenderer.invoke('aegis:chart', { tf: String(tf || ''), count: Number.isInteger(count) ? count : undefined })
 }));
 
 contextBridge.exposeInMainWorld('goldStudio', Object.freeze({

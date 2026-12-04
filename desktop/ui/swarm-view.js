@@ -55,9 +55,9 @@ export function swarmScene(sw, { enabled = true, running = true } = {}) {
 }
 
 export function swarmStatus(sw, { enabled, running, now = Date.now() } = {}) {
-  if (!enabled) return { text: 'Рой выключен', tone: 'down', detail: 'Включите рой, чтобы сталкеры начали собирать настроение.' };
-  if (!running) return { text: 'Агенты остановлены', tone: 'down', detail: 'Рой работает внутри агентов. Запустите агентов.' };
-  if (!sw) return { text: 'Ждёт первого сбора', tone: '', detail: 'Данные появятся после первого прохода роя.' };
+  if (!enabled) return { text: 'Сканер выключен', tone: 'down', detail: 'Включите сканер новостей, чтобы собирать оценки для золота.' };
+  if (!running) return { text: 'Агенты остановлены', tone: 'down', detail: 'Сканер работает внутри агентов. Запустите агентов.' };
+  if (!sw) return { text: 'Ждёт первого сбора', tone: '', detail: 'Данные появятся после первого сбора.' };
   const srcs = Object.values(sw.sources || {});
   const ok = srcs.filter(s => s.ok !== false).length;
   const bad = srcs.length - ok;
@@ -68,7 +68,7 @@ export function swarmStatus(sw, { enabled, running, now = Date.now() } = {}) {
     const left = Date.parse(sw.next_at) - now;
     parts.push(left > 0 ? `следующий через ${minutesText(left)}` : 'следующий скоро');
   }
-  if (sw.busy) return { text: 'Сталкеры собирают…', tone: 'up', detail: parts.join(' · ') };
+  if (sw.busy) return { text: 'Идёт сбор…', tone: 'up', detail: parts.join(' · ') };
   if (srcs.length && !ok) return { text: 'Все источники недоступны', tone: 'down', detail: parts.join(' · ') };
   return { text: bad ? `Работает, ${bad} с ошибкой` : 'Работает', tone: bad ? '' : 'up', detail: parts.join(' · ') };
 }
@@ -102,7 +102,7 @@ export function ratedRows(rated, limit = 8) {
   return (rated || []).slice(0, limit).map(r => {
     const v = Number(r.impact);
     return {
-      title: String(r.title || ''), why: String(r.why || ''), by: r.by ? `сталкер ${r.by}` : '',
+      title: String(r.title || ''), why: String(r.why || ''), by: r.by ? `оценщик ${r.by}` : '',
       chip: Number.isFinite(v) ? sign(v, 0) : '?', tone: impactTone(v)
     };
   });

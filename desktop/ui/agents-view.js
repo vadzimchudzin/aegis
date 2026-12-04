@@ -45,12 +45,12 @@ export function labRows(lab) {
 export function moodText(m) {
   if (!m) return '';
   const out = [];
-  if (m.stalker_impact_24h != null) out.push(`оценка сталкеров ${m.stalker_impact_24h >= 0 ? '+' : ''}${m.stalker_impact_24h.toFixed(2)} (${m.stalker_stories_24h} новостей)`);
+  if (m.stalker_impact_24h != null) out.push(`оценка новостей ${m.stalker_impact_24h >= 0 ? '+' : ''}${m.stalker_impact_24h.toFixed(2)} (${m.stalker_stories_24h} новостей)`);
   if (m.news_gold_tone_24h != null) out.push(`тон новостей ${m.news_gold_tone_24h >= 0 ? '+' : ''}${m.news_gold_tone_24h}`);
   if (m.retail_long_share != null) out.push(`розница в лонге ${Math.round(m.retail_long_share)}%`);
   if (m.cot_mm_net_percentile_3y != null) out.push(`фонды: ${Math.round(m.cot_mm_net_percentile_3y)}-й процентиль за 3 года`);
   if (m.crowded?.length) out.push(`перекос: ${m.crowded.join(', ')}`);
-  return out.length ? `Настроение по золоту: ${out.join(' · ')}` : 'Сталкеры ещё не собрали данные.';
+  return out.length ? `Настроение по золоту: ${out.join(' · ')}` : 'Сканер новостей ещё не собрал данные.';
 }
 
 // Fields of the two forms; secrets are sent only when typed (empty = keep the stored one).

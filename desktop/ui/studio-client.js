@@ -166,7 +166,7 @@ function bind() {
 
 if ($('studioSuite')) {
   if (!bridge) {
-    problem('Конструктор и бэктест работают в настольном приложении GOLD-3Po.');
+    problem('Конструктор и бэктест работают в настольном приложении AEGIS.');
     for (const id of ['studioNew', 'studioCopy', 'studioDelete', 'studioSave', 'studioPick', 'studioRun']) $(id).disabled = true;
     const days = $('studioDays');
     for (const d of DAYS) { const l = el('label', 'studio-day'); const i = el('input'); i.type = 'checkbox'; i.name = `day_${d}`; l.append(i, el('span', '', DAY_RU[d])); days.append(l); }

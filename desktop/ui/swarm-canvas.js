@@ -120,7 +120,7 @@ export function mountSwarm(canvas, { onPress } = {}) {
     if (!scene.active && grow < 0.2) {
       ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic'; ctx.font = "10px 'DM Mono', monospace";
       ctx.fillStyle = 'rgba(255,255,255,.38)';
-      ctx.fillText(onPress ? 'Рой спит. Нажмите, чтобы поднять облако' : 'Рой спит', cx, cy + R * 0.55);
+      ctx.fillText(onPress ? 'Сканер выключен. Нажмите, чтобы собрать сейчас' : 'Сканер выключен', cx, cy + R * 0.55);
     }
   }
 
