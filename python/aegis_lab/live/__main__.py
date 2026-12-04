@@ -22,7 +22,7 @@ import urllib.request
 
 from .broker import MT5Broker, PaperBroker
 from .guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
-from .engine import load_news, Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
+from .engine import friday_close, load_news, Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
 
@@ -72,7 +72,9 @@ def read_control(path: pathlib.Path, trader: Trader) -> None:
     c.paused = bool(d.get("paused", False))
     if "quiet" in d:  # the app can change quiet hours without a restart
         try:
-            c.quiet = parse_quiet(d.get("quiet") or "")
+            fc = friday_close(d["friday_close"]) if "friday_close" in d else getattr(trader, "_friday", [])
+            trader._friday = fc
+            c.quiet = parse_quiet(d.get("quiet") or "") + fc
         except ValueError as e:
             print("WARNING:", e, flush=True)
     seq = d.get("seq")
@@ -130,6 +132,7 @@ def main() -> None:
     ap.add_argument("--password", default=os.environ.get("AEGIS_MT5_PASSWORD"))
     ap.add_argument("--server")
     ap.add_argument("--quiet", default="", help="New York hours with no trading, e.g. '22:00-02:00,12:30-13:00'")
+    ap.add_argument("--friday-close", default="", help="New York time on Friday to close everything before the weekend, e.g. 16:30")
     ap.add_argument("--path", help="terminal64.exe of the MT5 terminal to attach to")
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--server-offset", type=int, default=7, help="broker server time minus New York")
@@ -159,7 +162,8 @@ def main() -> None:
             bars = [b for b in bars if b.t >= dt.datetime.fromisoformat(a.start)]
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
-        tr.control.quiet = parse_quiet(a.quiet)
+        tr._friday = friday_close(a.friday_close)
+    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
     if a.journal:
         from .audit import Journal
         tr.journal = Journal(a.journal)
@@ -202,7 +206,8 @@ def main() -> None:
     atexit.register(lock.release)
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
-    tr.control.quiet = parse_quiet(a.quiet)
+    tr._friday = friday_close(a.friday_close)
+    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
     if a.news:
         tr.control.news = load_news(a.news)
         tr.control.news_before = tr.control.news_after = a.news_minutes

@@ -34,7 +34,7 @@ async function loadAccount() {
   if (!bridge?.account || loaded) return;
   try {
     const a = await bridge.account();
-    for (const key of ['terminal', 'symbol', 'serverOffset', 'quiet']) form.elements[key].value = a[key] ?? '';
+    for (const key of ['terminal', 'symbol', 'serverOffset', 'quiet', 'fridayClose']) form.elements[key].value = a[key] ?? '';
     loaded = true;
   } catch (error) { toast(clean(error)); }
 }

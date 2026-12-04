@@ -3,7 +3,7 @@ import pathlib
 import tempfile
 import unittest
 
-from aegis_lab.live.engine import RiskLimits, RiskManager, RiskState, load_news, news_near
+from aegis_lab.live.engine import RiskLimits, RiskManager, RiskState, friday_close, in_quiet, load_news, news_near, parse_quiet
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -48,6 +48,39 @@ class NewsTest(unittest.TestCase):
         nfp = [t for t, n in news if n == "NFP"]
         self.assertTrue(all(t.hour == 8 and t.minute == 30 for t in nfp))
         self.assertEqual(load_news(pathlib.Path(tempfile.mkdtemp()) / "none.csv"), [])
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_weekday_windows(self):
+        q = parse_quiet("пт 12:00-13:00, пн+ср 08:25-08:35, пн-чт 23:00-01:00")
+        fri, mon, tue, wed, thu = (dt.datetime(2026, 12, d, 12, 30) for d in (4, 7, 8, 9, 10))
+        self.assertTrue(in_quiet(fri, q))
+        self.assertFalse(in_quiet(thu, q))
+        self.assertTrue(in_quiet(mon.replace(hour=8, minute=30), q))
+        self.assertFalse(in_quiet(tue.replace(hour=8, minute=30), q))
+        self.assertTrue(in_quiet(wed.replace(hour=8, minute=30), q))
+        # a window that crosses midnight belongs to the day it starts on
+        self.assertTrue(in_quiet(dt.datetime(2026, 12, 11, 0, 30), q))   # Fri 00:30, started Thu
+        self.assertFalse(in_quiet(dt.datetime(2026, 12, 12, 0, 30), q))  # Sat 00:30, Fri not listed
+        self.assertFalse(in_quiet(dt.datetime(2026, 12, 4, 23, 30), q))  # Fri 23:30
+
+    def test_dates_and_holidays(self):
+        q = parse_quiet("2026-12-26, праздники")
+        self.assertTrue(in_quiet(dt.datetime(2026, 12, 26, 9, 0), q))
+        self.assertTrue(in_quiet(dt.datetime(2027, 12, 25, 9, 0), q))
+        self.assertTrue(in_quiet(dt.datetime(2027, 1, 1, 3, 0), q))
+        self.assertFalse(in_quiet(dt.datetime(2026, 12, 28, 9, 0), q))
+        with self.assertRaises(ValueError):
+            parse_quiet("xx 12:00-13:00")
+
+    def test_friday_close_before_weekend(self):
+        q = friday_close("16:30")
+        self.assertTrue(in_quiet(dt.datetime(2026, 12, 4, 16, 45), q))
+        self.assertFalse(in_quiet(dt.datetime(2026, 12, 4, 16, 15), q))
+        self.assertFalse(in_quiet(dt.datetime(2026, 12, 3, 16, 45), q))
+        self.assertEqual(friday_close(""), [])
+        with self.assertRaises(ValueError):
+            friday_close("18:00")
 
 
 if __name__ == "__main__":

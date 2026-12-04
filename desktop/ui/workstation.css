@@ -147,3 +147,4 @@ html[data-style="terminal"] .diag-row{border-radius:0}
 html[data-style="terminal"] .settings-group{font-family:var(--sans);letter-spacing:0;text-transform:none}
 .diag-journal{margin-top:14px}
 #journalState[data-tone="ok"]{color:var(--cyan)}#journalState[data-tone="bad"]{color:var(--red)}
+.settings-pane code{font:11px var(--mono);padding:1px 4px;border-radius:4px;background:var(--surface-2);color:var(--text)}

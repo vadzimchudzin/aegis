@@ -130,23 +130,71 @@ class Control:
     news_after: int = 15  # and after it; open trades keep their stops
 
 
+DAYS = {"пн": 0, "вт": 1, "ср": 2, "чт": 3, "пт": 4, "сб": 5, "вс": 6,
+        "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+# Thin, gappy days for gold: no trading at all on these (month, day), every year.
+HOLIDAYS = ((12, 24), (12, 25), (12, 31), (1, 1))
+
+
+def _days(spec: str) -> frozenset:
+    """'пт' | 'пн-ср' | 'пн,ср' (commas are split earlier, so '+' joins: 'пн+ср')."""
+    out = set()
+    for piece in spec.split("+"):
+        if "-" in piece:
+            a, b = (DAYS[x] for x in piece.split("-"))
+            out.update(range(a, b + 1) if a <= b else [*range(a, 7), *range(0, b + 1)])
+        else:
+            out.add(DAYS[piece])
+    return frozenset(out)
+
+
 def parse_quiet(text: str) -> list:
-    """'22:00-02:00, 12:30-13:00' -> [(1320, 120), (750, 780)]."""
+    """'22:00-02:00, пт 16:30-17:00, пн+ср 12:30-13:00, 2026-12-26, праздники' ->
+    [(1320, 120), (990, 1020, {4}), (750, 780, {0, 2}), ('date', date), ('holidays',)].
+    A day prefix names the day the window starts on (New York). A date or 'праздники'
+    (24, 25, 31 December and 1 January) is a whole day with no trading."""
     out = []
     for part in (text or "").replace(";", ",").split(","):
         part = part.strip()
         if not part:
             continue
+        low = part.lower()
+        if low in ("праздники", "holidays"):
+            out.append(("holidays",))
+            continue
         try:
-            a, b = (x.strip() for x in part.split("-"))
+            out.append(("date", dt.date.fromisoformat(low)))
+            continue
+        except ValueError:
+            pass
+        days = None
+        if " " in low and low.split(None, 1)[0][:1].isalpha():
+            spec, low = low.split(None, 1)
+            try:
+                days = _days(spec)
+            except KeyError:
+                raise ValueError(f"тихие часы: '{part}': день недели пишется как пн, вт, ср, чт, пт, сб, вс")
+        try:
+            a, b = (x.strip() for x in low.split("-"))
             ah, am = (int(x) for x in a.split(":"))
             bh, bm = (int(x) for x in b.split(":"))
         except ValueError:
             raise ValueError(f"тихие часы: '{part}' не в формате ЧЧ:ММ-ЧЧ:ММ")
         if not (0 <= ah < 24 and 0 <= bh < 24 and 0 <= am < 60 and 0 <= bm < 60) or (ah, am) == (bh, bm):
             raise ValueError(f"тихие часы: '{part}' вне суток или пустой интервал")
-        out.append((ah * 60 + am, bh * 60 + bm))
+        out.append((ah * 60 + am, bh * 60 + bm) if days is None else (ah * 60 + am, bh * 60 + bm, days))
     return out
+
+
+def friday_close(hhmm: str) -> list:
+    """Weekend gap guard: '16:30' -> a Friday window from 16:30 to the 17:00 close, so every
+    position is closed before the weekend and nothing new opens."""
+    if not hhmm:
+        return []
+    h, m = (int(x) for x in hhmm.split(":"))
+    if not (12 <= h < 17 and 0 <= m < 60):
+        raise ValueError("закрытие в пятницу: время между 12:00 и 16:59 по Нью-Йорку")
+    return [(h * 60 + m, 17 * 60, frozenset({4}))]
 
 
 def load_news(path, min_importance: int = 3) -> list:
@@ -179,8 +227,26 @@ def news_near(now: dt.datetime, news: list, before: int, after: int) -> Optional
 
 
 def in_quiet(now: dt.datetime, quiet: list) -> bool:
-    m = now.hour * 60 + now.minute
-    return any((a <= m < b) if a < b else (m >= a or m < b) for a, b in quiet)
+    m, wd, day = now.hour * 60 + now.minute, now.weekday(), now.date()
+    for w in quiet:
+        if w[0] == "holidays":
+            if (day.month, day.day) in HOLIDAYS:
+                return True
+            continue
+        if w[0] == "date":
+            if day == w[1]:
+                return True
+            continue
+        a, b = w[0], w[1]
+        days = w[2] if len(w) > 2 else None
+        if a < b:
+            if a <= m < b and (days is None or wd in days):
+                return True
+        elif m >= a and (days is None or wd in days):
+            return True
+        elif m < b and (days is None or (wd - 1) % 7 in days):
+            return True
+    return False
 
 
 class Trader:
