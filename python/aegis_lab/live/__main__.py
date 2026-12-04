@@ -21,7 +21,7 @@ import time
 import urllib.request
 
 from .broker import MT5Broker, PaperBroker
-from .guard import restart_terminal, same_account, should_restart, terminal_exe
+from .guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
 from .engine import Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
@@ -182,6 +182,12 @@ def main() -> None:
     if not demo and not a.allow_real:
         raise SystemExit(f"account #{acc.login} on {acc.server} is not a demo account; "
                          f"pass --allow-real to trade it")
+    # One trader per account, across every AEGIS install on this machine.
+    import tempfile
+    lock = AccountLock(os.environ.get("AEGIS_LOCK_DIR") or tempfile.gettempdir(), int(acc.login))
+    lock.acquire()
+    import atexit
+    atexit.register(lock.release)
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
     tr.control.quiet = parse_quiet(a.quiet)

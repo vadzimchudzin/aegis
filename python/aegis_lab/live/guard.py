@@ -7,6 +7,9 @@ until a person looks, because orders must never go to an account nobody chose.
 """
 from __future__ import annotations
 
+import json
+import os
+import pathlib
 import subprocess
 import sys
 from typing import Callable, Optional
@@ -61,3 +64,46 @@ def same_account(mt5, login: int) -> Optional[str]:
     if int(acc.login) != int(login):
         return f"в MT5 теперь счёт #{acc.login}, а торговали #{login}: входы остановлены"
     return None
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False)
+        return str(pid) in r.stdout
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+class AccountLock:
+    """One trader per account. Two traders on one account would both enter on the same signal
+    and double the risk. The lock is a file in a shared folder named after the account; a lock
+    left by a process that no longer exists is taken over."""
+
+    def __init__(self, folder, login: int, alive=_pid_alive, pid: int = None):
+        self.path = pathlib.Path(folder) / f"aegis-account-{int(login)}.lock"
+        self.alive, self.pid = alive, pid or os.getpid()
+
+    def acquire(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            other = int(json.loads(self.path.read_text(encoding="utf-8")).get("pid", 0))
+        except (OSError, ValueError):
+            other = 0
+        if other and other != self.pid and self.alive(other):
+            raise SystemExit(f"Счёт уже торгует другой автотрейдер AEGIS (процесс {other}). "
+                             f"Второй не запускается, чтобы не удвоить риск.")
+        self.path.write_text(json.dumps({"pid": self.pid}), encoding="utf-8")
+
+    def release(self) -> None:
+        try:
+            if int(json.loads(self.path.read_text(encoding="utf-8")).get("pid", 0)) == self.pid:
+                self.path.unlink()
+        except (OSError, ValueError):
+            pass

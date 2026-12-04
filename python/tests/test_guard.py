@@ -1,7 +1,10 @@
+import datetime as dt
+import tempfile
 import types
 import unittest
 
-from aegis_lab.live.guard import restart_terminal, same_account, should_restart, terminal_exe
+from aegis_lab.agents.operator import SilenceAlarm
+from aegis_lab.live.guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
 
 
 class GuardTest(unittest.TestCase):
@@ -32,6 +35,37 @@ class GuardTest(unittest.TestCase):
         self.assertIn("#5", same_account(mt5, 7))
         mt5.account_info = lambda: None
         self.assertIn("не вошёл", same_account(mt5, 7))
+
+
+class LockTest(unittest.TestCase):
+    def test_second_trader_on_same_account_is_refused(self):
+        d = tempfile.mkdtemp()
+        AccountLock(d, 7, alive=lambda p: True, pid=100).acquire()
+        with self.assertRaises(SystemExit):
+            AccountLock(d, 7, alive=lambda p: True, pid=200).acquire()
+        AccountLock(d, 8, alive=lambda p: True, pid=200).acquire()  # another account is fine
+
+    def test_lock_of_a_dead_process_is_taken_over(self):
+        d = tempfile.mkdtemp()
+        AccountLock(d, 7, alive=lambda p: True, pid=100).acquire()
+        b = AccountLock(d, 7, alive=lambda p: False, pid=200)
+        b.acquire()
+        b.release()
+        self.assertFalse(b.path.exists())
+
+
+class SilenceTest(unittest.TestCase):
+    def test_alarm_once_when_silent_and_once_when_back(self):
+        al = SilenceAlarm(120)
+        t0 = dt.datetime(2026, 12, 4, 12, 0, tzinfo=dt.timezone.utc)
+        s = {"written": t0.isoformat()}
+        self.assertIsNone(al.check(s, t0 + dt.timedelta(seconds=60)))
+        self.assertIn("молчит 5 мин", al.check(s, t0 + dt.timedelta(minutes=5)))
+        self.assertIsNone(al.check(s, t0 + dt.timedelta(minutes=9)))
+        self.assertIn("снова", al.check({"written": (t0 + dt.timedelta(minutes=10)).isoformat()},
+                                         t0 + dt.timedelta(minutes=10, seconds=5)))
+        self.assertIsNone(al.check({}, t0))  # never started: no alarm
+        self.assertIsNone(al.check({"written": t0.isoformat(), "stopped": True}, t0 + dt.timedelta(hours=1)))
 
 
 if __name__ == "__main__":
