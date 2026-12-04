@@ -121,6 +121,21 @@ class ResearchTest(unittest.TestCase):
                                          "base_ret": 2.0})
         self.assertLess(wf["wf_total"], wf["base_total"])
 
+    def test_research_accepts_a_schema_valid_memory_proposal_as_a_variant(self):
+        years = [str(y) for y in range(2019, 2027)]
+        bars = [Bar(dt.datetime(2019, 1, 2), 1, 1, 1, 1), Bar(dt.datetime(2026, 11, 10), 1, 1, 1, 1)]
+        candidate = dict(ORB, days=["tue", "wed", "thu", "fri"])
+        seen = []
+
+        def fake(sleeves, _bars, **_kw):
+            seen.append(sleeves[0].spec.raw)
+            return fake_result({y: 2.0 for y in years})
+
+        with mock.patch.object(R, "backtest", side_effect=fake):
+            result = R.research(ORB, bars, extra_variants=[("анализ памяти: убрать понедельник", candidate)])
+        self.assertIn("анализ памяти: убрать понедельник", [v["label"] for v in result["variants"]])
+        self.assertEqual(seen[-1]["sizing"], ORB["sizing"])
+
     def test_research_passes_only_a_better_out_of_sample_version(self):
         years = [str(y) for y in range(2019, 2027)]
         bars = [Bar(dt.datetime(2019, 1, 2), 1, 1, 1, 1), Bar(dt.datetime(2026, 11, 10), 1, 1, 1, 1)]

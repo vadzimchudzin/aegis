@@ -96,6 +96,8 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
   handle('agents-stop', () => agents.stop());
   handle('agents-research', value => agents.research(value.names));
   handle('agents-swarm-now', () => agents.swarmNow());
+  handle('agents-review-now', () => agents.reviewNow());
+  handle('agents-check-proposal', value => agents.checkProposal(String(value?.id || '')));
   handle('agents-swarm-toggle', value => agents.swarmToggle(value?.on === true));
   handle('agents-check-feeds', value => agents.checkFeeds(typeof value?.text === 'string' ? value.text : undefined));
   handle('agents-pick-history', () => pickFile('История XAUUSD M1 для исследователя'));

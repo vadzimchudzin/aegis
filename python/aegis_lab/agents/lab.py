@@ -77,7 +77,8 @@ class Lab:
     def busy(self) -> bool:
         return bool(self.job and self.job.is_alive())
 
-    def start(self, names=None, why="по расписанию") -> str:
+    def start(self, names=None, why="по расписанию", extra=None) -> str:
+        """extra: {strategy: [(label, spec)]} — variants from the memory review to test as well."""
         if self.busy():
             return f"Исследование уже идёт: {self.progress}"
         if not self.bars_file or not pathlib.Path(self.bars_file).exists():
@@ -93,6 +94,7 @@ class Lab:
         if not files:
             return "Все стратегии уже на проверке или ждут решения. /lab — посмотреть."
         self._stop = False
+        self._extra = extra or {}
         self.job = threading.Thread(target=self._run, args=(files, why), daemon=True)
         self.job.start()
         return f"Начал исследование: {', '.join(files)}. Это долго, результат пришлю."
@@ -113,8 +115,9 @@ class Lab:
                     past = mind.recall(f"уроки по стратегии {name}: что работало, что нет, прошлые исследования", tags=[f"strategy:{name}", "research"])
                     if past:
                         mem = f"{mem0}\n\nДолгая память (Hindsight):\n{past}"
+                kw = {"extra_variants": self._extra[name]} if getattr(self, "_extra", {}).get(name) else {}
                 r = self._research(spec, bars, chat=self.chat, memory_md=mem, cost=self.cost, demo_sessions=self.sessions,
-                                   progress=self._prog, should_stop=lambda: self._stop)
+                                   progress=self._prog, should_stop=lambda: self._stop, **kw)
                 stamp = self.now().strftime("%Y%m%d-%H%M")
                 (self.dir / f"{name}-{stamp}.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")
                 from .research import describe

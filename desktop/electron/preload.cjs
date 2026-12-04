@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld('goldAgents', Object.freeze({
   pickHistory: () => ipcRenderer.invoke('aegis:agents-pick-history'),
   research: names => ipcRenderer.invoke('aegis:agents-research', { names: Array.isArray(names) ? names.map(String) : [] }),
   swarmNow: () => ipcRenderer.invoke('aegis:agents-swarm-now'),
+  reviewNow: () => ipcRenderer.invoke('aegis:agents-review-now'),
+  checkProposal: id => ipcRenderer.invoke('aegis:agents-check-proposal', { id: String(id) }),
   swarmToggle: on => ipcRenderer.invoke('aegis:agents-swarm-toggle', { on: on === true }),
   checkFeeds: text => ipcRenderer.invoke('aegis:agents-check-feeds', { text: String(text ?? '') })
 }));

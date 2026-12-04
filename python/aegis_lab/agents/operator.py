@@ -25,7 +25,7 @@ from typing import Callable, Iterable, List, Optional
 
 from .memory import Memory
 
-SAFE = {"status", "report", "trades", "memory", "recall", "pause", "resume", "help", "research", "lab", "reject", "mood"}
+SAFE = {"status", "report", "trades", "memory", "recall", "review", "pause", "resume", "help", "research", "lab", "reject", "mood"}
 DANGEROUS = {"flatten": "закрыть ВСЕ позиции и снять все ордера", "reset": "снять остановку по просадке",
              "apply": "применить исправление кода от агента-ремонтника и перезапустить автотрейдер",
              "promote": "заменить живую стратегию {arg} проверенным кандидатом и перезапустить автотрейдер",
@@ -112,7 +112,7 @@ def memory_text(m: Optional[Memory]) -> str:
 
 HELP = ("Команды: /status /report /trades /memory /pause /resume /flatten /reset\n"
         "Исследования: /research [стратегия] /lab /promote <стратегия> /reject <стратегия> /rollback <стратегия>\n"
-        "Настроение толпы: /mood · Долгая память: /recall <вопрос>\n"
+        "Настроение толпы: /mood · Долгая память: /recall <вопрос> · Анализ памяти: /review (/review last — последний)\n"
         "Можно писать или говорить обычными словами, если подключена модель.")
 
 
@@ -128,6 +128,7 @@ class Operator:
         self.lab = None
         self.mood = None  # () -> text
         self.mind = None  # optional Hindsight long-term memory
+        self.review = None  # memory review (review.Reviewer)
 
     def handle(self, user: int, text: str) -> Optional[str]:
         if int(user) not in self.allowed:
@@ -199,6 +200,10 @@ class Operator:
             return getattr(self.lab, cmd)(arg)
         if cmd == "mood":
             return self.mood() if self.mood else "Сталкеры не запущены."
+        if cmd == "review":
+            if not self.review:
+                return "Анализ памяти не настроен: нужна папка памяти сделок."
+            return self.review.text() if arg in ("last", "посл", "последний") else self.review.start(why="по команде")
         if cmd == "recall":
             if not self.mind:
                 return "Долгая память не подключена: укажите адрес Hindsight в настройках агентов."
@@ -214,7 +219,7 @@ class Operator:
         sys_prompt = (
             "Ты оператор автотрейдера золота Aegis. Ты не торгуешь и не прогнозируешь цену. "
             "Ты отвечаешь по-русски коротко, по данным ниже, и можешь выбрать одну команду из списка: "
-            "status, report, trades, memory, pause, resume, flatten, reset, research, lab, mood, или null. "
+            "status, report, trades, memory, pause, resume, flatten, reset, research, lab, mood, review, recall, или null. "
             "flatten и reset выбирай только если человек прямо просит закрыть всё или снять стоп. "
             'Ответ строго JSON: {"command": "...|null", "reply": "текст"}.\n\n'
             f"Статус:\n{status_text(s)}\n\nПамять:\n{memory_text(self.memory)}")
@@ -239,7 +244,7 @@ class Operator:
             if cmd in NEEDS_ARG:
                 return reply or HELP
             out = self.run(cmd, user=user, arg=text if cmd == "recall" else "")
-            if cmd in ("status", "report", "trades", "memory", "help", "lab", "mood", "recall"):
+            if cmd in ("status", "report", "trades", "memory", "help", "lab", "mood", "recall", "review"):
                 return (reply + "\n\n" if reply else "") + out
             return out if cmd in DANGEROUS else (reply or out) if cmd not in ("pause", "resume") else out
         return reply or HELP

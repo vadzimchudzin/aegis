@@ -71,7 +71,9 @@
 <div class="panel-kicker agents-kicker">Журнал агентов</div><div class="aegis-events agents-log" id="agentsLog"></div></section>
 <section class="research-module"><div class="research-module-title"><h3>Память сделок</h3></div><p>Каждая закрытая сделка и каждый день: trades.jsonl, days.jsonl и сводка summary.md по стратегиям, дням недели, часам и причинам выхода.</p>
 <div class="research-actions"><button class="research-button" id="agentsFolder" type="button">Папка…</button><span class="research-meta" id="agentsFolderName"></span></div>
-<div class="studio-table" id="agentsMemory"></div></section>
+<div class="studio-table" id="agentsMemory"></div>
+<div class="research-actions"><button class="research-button primary" id="reviewNow" type="button" title="Найти, где стратегии теряют, и предложить правки">Анализ памяти</button><span class="research-meta" id="reviewNote"></span></div>
+<div class="review-out" id="reviewOut"><p class="research-meta review-conclusions" id="reviewText" hidden></p><div class="studio-table" id="reviewFindings"></div><div class="panel-kicker agents-kicker" id="reviewPropsHead" hidden>Предложения правок</div><div class="studio-table" id="reviewProps"></div><p class="research-meta" id="reviewGate" hidden>«Проверить» отправляет правку исследователю: walk-forward 3+1 года, проверка вживую без денег, затем ваше «да» в Telegram. Сама стратегия не меняется.</p></div></section>
 <section class="research-module"><div class="research-module-title"><h3>Исследователь</h3></div><p>Ищет лучшую версию каждой стратегии. Кандидат проходит walk-forward (3 года подбор, 1 год проверка), затем торгует на живых данных без денег. Замена — только вашим «да» в Telegram.</p>
 <div class="research-actions"><button class="research-button" id="agentsHistory" type="button">Файл истории…</button><span class="research-meta" id="agentsHistoryName"></span><button class="research-button" id="agentsResearch" type="button">Исследовать сейчас</button></div>
 <div class="studio-table" id="agentsLabList"></div></section>

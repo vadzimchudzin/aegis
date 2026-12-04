@@ -70,6 +70,25 @@ function renderSwarm(st) {
   }
 }
 
+function renderReview(r, labBusy) {
+  $('reviewNow').disabled = !r.canRun || !bridge;
+  $('reviewNow').textContent = r.busy ? 'Анализирую…' : 'Анализ памяти';
+  $('reviewNote').textContent = r.busy ? r.busy : r.note;
+  const t = $('reviewText'); t.hidden = !r.conclusions; t.textContent = r.conclusions;
+  const fl = $('reviewFindings'); fl.replaceChildren();
+  if (r.at && !r.findings.length) fl.append(el('div', 'research-meta', 'Явных перекосов по дням, сторонам, часам и выходам нет.'));
+  for (const f of r.findings) { const row = el('div', 'studio-row review-finding'); row.append(el('i', `dot ${f.tone}`), el('span', '', f.text)); fl.append(row); }
+  const pl = $('reviewProps'); pl.replaceChildren();
+  $('reviewPropsHead').hidden = !r.proposals.length; $('reviewGate').hidden = !r.proposals.length;
+  for (const p of r.proposals) {
+    const row = el('div', 'studio-row review-prop'); row.title = p.why;
+    const btn = el('button', 'research-button', 'Проверить'); btn.type = 'button'; btn.disabled = labBusy || !bridge;
+    btn.addEventListener('click', () => act(() => bridge.checkProposal(p.id)));
+    row.append(el('span', '', `${p.name}: ${p.change}`), el('small', toneClass(p.tone), p.bt), btn);
+    pl.append(row);
+  }
+}
+
 function render(st) {
   renderSwarm(st);
   const v = agentsView(st);
@@ -88,6 +107,7 @@ function render(st) {
     lab.append(row);
   }
   $('agentsResearch').disabled = Boolean(v.labBusy) || !v.running;
+  renderReview(v.review, Boolean(v.labBusy));
   $('agentsMood').textContent = v.mood;
   $('agentsLog').textContent = v.log.join('\n') || '—';
   const p = $('agentsProblem'); p.hidden = !v.problems.length; p.textContent = v.problems.join(' · ');
@@ -111,7 +131,7 @@ if ($('agentsSuite')) {
   if (!bridge) {
     render({ settings: {}, running: false });
     const p = $('agentsProblem'); p.hidden = false; p.textContent = 'Агенты работают в настольном приложении AEGIS.';
-    for (const id of ['agentsStart', 'agentsSave', 'agentsFolder', 'agentsHistory', 'agentsResearch', 'swarmNow', 'swarmToggle', 'swarmCheck']) $(id).disabled = true;
+    for (const id of ['agentsStart', 'agentsSave', 'agentsFolder', 'agentsHistory', 'agentsResearch', 'swarmNow', 'swarmToggle', 'swarmCheck', 'reviewNow']) $(id).disabled = true;
   } else {
     $('agentsSave').addEventListener('click', () => act(async () => {
       const st = await bridge.update(formToUpdate(values()));
@@ -136,6 +156,7 @@ if ($('agentsSuite')) {
     }));
     $('agentsResearch').addEventListener('click', () => act(() => bridge.research([])));
     $('swarmNow').addEventListener('click', () => act(() => bridge.swarmNow()));
+    $('reviewNow').addEventListener('click', () => act(() => bridge.reviewNow()));
     $('swarmToggle').addEventListener('click', () => act(async () => {
       const on = $('swarmToggle').getAttribute('aria-pressed') !== 'true';
       const st = await bridge.swarmToggle(on);

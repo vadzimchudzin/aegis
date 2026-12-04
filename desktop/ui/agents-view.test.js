@@ -34,3 +34,17 @@ test('long-term memory line', () => {
   assert.equal(row({ settings: { hindsightUrl: 'http://h' }, status: { hindsight: { ok: true, retained: 12 } } })[1], '12 записей');
   assert.equal(row({ settings: { hindsightUrl: 'http://h' }, status: { hindsight: { ok: false } } })[2], 'down');
 });
+
+test('memory review block', async () => {
+  const { reviewView } = await import('./agents-view.js');
+  assert.equal(reviewView(null).canRun, false);
+  const r = reviewView({ busy: false, at: '2026-12-04T08:00:00+00:00', trades: 40, thin: ['asia'], conclusions: 'Пятница теряет.',
+    findings: [{ strategy: 'ny_orb15', tone: 'down', text: 'ny_orb15: пятница теряет' }],
+    proposals: [{ id: 'a', strategy: 'ny_orb15', source: 'память', change: 'дни: убрать пятница', check: { base: { return_pct: 10, max_dd_pct: 5 }, new: { return_pct: 14, max_dd_pct: 4.5 } } },
+      { id: 'b', strategy: 'asia', source: 'модель', change: 'правка модели' }] });
+  assert.match(r.note, /40 сделок\. Мало данных: asia/);
+  assert.equal(r.proposals[0].tone, 'up');
+  assert.equal(r.proposals[0].bt, 'бэктест +10.0% → +14.0%, просадка 5.0% → 4.5%');
+  assert.equal(r.proposals[1].bt, 'без бэктеста: нет файла истории');
+  assert.equal(reviewView({ busy: true, progress: 'выводы' }).busy, 'выводы');
+});
