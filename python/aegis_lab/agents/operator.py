@@ -25,7 +25,7 @@ from typing import Callable, Iterable, List, Optional
 
 from .memory import Memory
 
-SAFE = {"status", "report", "trades", "memory", "pause", "resume", "help", "research", "lab", "reject", "mood"}
+SAFE = {"status", "report", "trades", "memory", "recall", "pause", "resume", "help", "research", "lab", "reject", "mood"}
 DANGEROUS = {"flatten": "закрыть ВСЕ позиции и снять все ордера", "reset": "снять остановку по просадке",
              "apply": "применить исправление кода от агента-ремонтника и перезапустить автотрейдер",
              "promote": "заменить живую стратегию {arg} проверенным кандидатом и перезапустить автотрейдер",
@@ -112,7 +112,7 @@ def memory_text(m: Optional[Memory]) -> str:
 
 HELP = ("Команды: /status /report /trades /memory /pause /resume /flatten /reset\n"
         "Исследования: /research [стратегия] /lab /promote <стратегия> /reject <стратегия> /rollback <стратегия>\n"
-        "Настроение толпы: /mood\n"
+        "Настроение толпы: /mood · Долгая память: /recall <вопрос>\n"
         "Можно писать или говорить обычными словами, если подключена модель.")
 
 
@@ -127,6 +127,7 @@ class Operator:
         self.repair = None  # set by the runner
         self.lab = None
         self.mood = None  # () -> text
+        self.mind = None  # optional Hindsight long-term memory
 
     def handle(self, user: int, text: str) -> Optional[str]:
         if int(user) not in self.allowed:
@@ -198,6 +199,12 @@ class Operator:
             return getattr(self.lab, cmd)(arg)
         if cmd == "mood":
             return self.mood() if self.mood else "Сталкеры не запущены."
+        if cmd == "recall":
+            if not self.mind:
+                return "Долгая память не подключена: укажите адрес Hindsight в настройках агентов."
+            if not arg:
+                return "Что вспомнить? /recall <вопрос>, например /recall почему ny_orb15 терял в марте"
+            return self.mind.reflect(arg) or self.mind.recall(arg) or "Ничего не нашлось или Hindsight не отвечает."
         return "Не знаю такой команды.\n" + HELP
 
     def free_text(self, user: int, text: str) -> str:
@@ -211,6 +218,10 @@ class Operator:
             "flatten и reset выбирай только если человек прямо просит закрыть всё или снять стоп. "
             'Ответ строго JSON: {"command": "...|null", "reply": "текст"}.\n\n'
             f"Статус:\n{status_text(s)}\n\nПамять:\n{memory_text(self.memory)}")
+        if self.mind:
+            past = self.mind.recall(text)
+            if past:
+                sys_prompt += f"\n\nИз долгой памяти (Hindsight), по вопросу:\n{past[:3000]}"
         try:
             raw = self.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": text}]) or ""
         except Exception as e:
@@ -227,8 +238,8 @@ class Operator:
         if cmd in DANGEROUS or cmd in SAFE:
             if cmd in NEEDS_ARG:
                 return reply or HELP
-            out = self.run(cmd, user=user)
-            if cmd in ("status", "report", "trades", "memory", "help", "lab", "mood"):
+            out = self.run(cmd, user=user, arg=text if cmd == "recall" else "")
+            if cmd in ("status", "report", "trades", "memory", "help", "lab", "mood", "recall"):
                 return (reply + "\n\n" if reply else "") + out
             return out if cmd in DANGEROUS else (reply or out) if cmd not in ("pause", "resume") else out
         return reply or HELP

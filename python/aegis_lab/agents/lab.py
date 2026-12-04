@@ -104,9 +104,15 @@ class Lab:
         try:
             self.progress = "загружаю историю"
             bars = self._load_bars(self.bars_file)
-            mem = (self.memory.dir / "summary.md").read_text(encoding="utf-8") if self.memory and (self.memory.dir / "summary.md").exists() else ""
+            mem0 = (self.memory.dir / "summary.md").read_text(encoding="utf-8") if self.memory and (self.memory.dir / "summary.md").exists() else ""
+            mind = getattr(self.memory, "mind", None) if self.memory else None
             for name, p in files.items():
                 spec = json.loads(p.read_text(encoding="utf-8"))
+                mem = mem0
+                if mind:
+                    past = mind.recall(f"уроки по стратегии {name}: что работало, что нет, прошлые исследования", tags=[f"strategy:{name}", "research"])
+                    if past:
+                        mem = f"{mem0}\n\nДолгая память (Hindsight):\n{past}"
                 r = self._research(spec, bars, chat=self.chat, memory_md=mem, cost=self.cost, demo_sessions=self.sessions,
                                    progress=self._prog, should_stop=lambda: self._stop)
                 stamp = self.now().strftime("%Y%m%d-%H%M")
@@ -114,6 +120,9 @@ class Lab:
                 from .research import describe
 
                 text = describe(r)
+                if mind:
+                    mind.retain(f"Исследование стратегии {name} ({why}): {text}", context="вердикт исследователя Aegis",
+                                tags=["research", f"strategy:{name}"], document_id=f"research-{name}-{stamp}")
                 if r["passed"]:
                     (self.shadow / f"{name}.json").write_text(json.dumps(r["candidate"], ensure_ascii=False, indent=2), encoding="utf-8")
                     self.state["candidates"][name] = {"stage": "shadow", "since": self.now().isoformat(),

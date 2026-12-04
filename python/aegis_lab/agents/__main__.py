@@ -12,6 +12,7 @@ agents.json (the app writes it; secrets stay on this computer):
   "speech": {"base_url": "http://127.0.0.1:8000/v1", "model": "whisper-1"},
   "repair": {"enabled": true, "source_root": null},
   "report_at": "17:05",
+  "hindsight": {"url": "http://127.0.0.1:8888", "bank": "aegis", "api_key": ""},   # long-term memory, optional
   "research": {"strategies_dir": ".../strategies", "shadow_dir": ".../shadow", "bars": "D:/xauusd_m1.csv",
                "every_days": 7, "demo_sessions": 10, "cost": 0.12},
   "stalkers": {"dir": ".../sentiment", "every_min": 30, "count": 4, "feeds": {"name": "https://...rss"},
@@ -74,13 +75,20 @@ def main(argv=None) -> int:
         p.write_text(json.dumps({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "reason": reason}), encoding="utf-8")
         log("restart requested: " + reason)
 
+    from .hindsight import from_config as hindsight_from
+
+    mind = hindsight_from(cfg.get("hindsight"), log=log)
+    if memory:
+        memory.mind = mind
     op = Operator(status, control, allowed, memory, chat, log=log)
+    op.mind = mind
     rep = None
     rc = cfg.get("repair") or {}
     if rc.get("enabled", True):
         mem_dir = pathlib.Path(cfg.get("memory_dir") or status.parent)
         rep = Repair(status, pathlib.Path(cfg["log"]) if cfg.get("log") else None, mem_dir, restart, notify, chat,
                      pathlib.Path(rc["source_root"]) if rc.get("source_root") else None)
+        rep.mind = mind
         op.repair = rep
 
     lab = None
@@ -131,7 +139,7 @@ def main(argv=None) -> int:
         d = {"written": dt.datetime.now(dt.timezone.utc).isoformat(), "memory": bool(memory),
              "telegram": bool(tg), "model": bool(chat), "repair": bool(rep), "log": lines[-30:],
              "lab": lab.view() if lab else None, "mood": dict(mood) if store else None,
-             "swarm": sview.view() if sview else None, **state}
+             "swarm": sview.view() if sview else None, "hindsight": mind.view() if mind else None, **state}
         if memory:
             st = memory.stats()
             d["memory_stats"] = {"trades": st["trades"], "pnl": st["pnl"], "by_strategy": st["by_strategy"]}
