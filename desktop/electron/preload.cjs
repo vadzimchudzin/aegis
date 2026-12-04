@@ -21,7 +21,13 @@ contextBridge.exposeInMainWorld('goldStudio', Object.freeze({
   progress: () => ipcRenderer.invoke('aegis:studio-progress'),
   last: () => ipcRenderer.invoke('aegis:studio-last'),
   cancel: () => ipcRenderer.invoke('aegis:studio-cancel'),
-  pickHistory: () => ipcRenderer.invoke('aegis:studio-pick-history')
+  pickHistory: () => ipcRenderer.invoke('aegis:studio-pick-history'),
+  // a finished backtest, from whichever window ran it: P&L and statistics redraw
+  onDone: callback => { const f = (_e, v) => callback(v); ipcRenderer.on('aegis:backtest-done', f); return () => ipcRenderer.removeListener('aegis:backtest-done', f); }
+}));
+
+contextBridge.exposeInMainWorld('aegisPanels', Object.freeze({
+  open: kind => ipcRenderer.invoke('aegis:panel-open', { kind: String(kind) })
 }));
 
 contextBridge.exposeInMainWorld('goldAgents', Object.freeze({

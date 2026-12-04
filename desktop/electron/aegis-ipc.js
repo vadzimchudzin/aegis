@@ -11,7 +11,7 @@ import { createAegisChart } from './aegis-chart.js';
 
 const HISTORY_FILTERS = [{ name: 'Минутки (CSV из MT5, parquet)', extensions: ['csv', 'txt', 'parquet'] }];
 
-export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow, allowed, log }) {
+export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow, allowed, log, panels = null }) {
   // Packaged: the PyInstaller build of desktop/aegis_trader.py. From a checkout: the repo's own
   // python/aegis_lab through the same entry point (AEGIS_PYTHON overrides py.exe -3.10).
   const repoPython = fileURLToPath(new URL('../../python/', import.meta.url));
@@ -49,10 +49,13 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
 
   const handle = (name, callback) => ipcMain.handle(`aegis:${name}`, (event, value) => {
     if (!allowed(event)) throw new Error('Запрос к Aegis отклонён.');
-    return callback(value && typeof value === 'object' ? value : {});
+    return callback(value && typeof value === 'object' ? value : {}, event);
   });
-  const pickFile = async title => {
-    const r = await dialog.showOpenDialog(getWindow(), { title, properties: ['openFile'], filters: HISTORY_FILTERS });
+  const BrowserWindowOf = event => { try { return event.sender.getOwnerBrowserWindow?.() || null; } catch { return null; } };
+  const tell = (channel, payload) => { if (panels) panels.broadcast(channel, payload); else getWindow()?.webContents.send(channel, payload); };
+  const pickFile = async (title, event) => {
+    const owner = (event && BrowserWindowOf(event)) || getWindow();
+    const r = await dialog.showOpenDialog(owner, { title, properties: ['openFile'], filters: HISTORY_FILTERS });
     return r.canceled ? null : r.filePaths[0];
   };
 
@@ -72,11 +75,19 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
   handle('studio-list', () => studio.list());
   handle('studio-save', value => studio.save(value));
   handle('studio-remove', value => studio.remove(value));
-  handle('studio-backtest', value => studio.backtest(value));
+  handle('studio-backtest', async value => {
+    const result = await studio.backtest(value);
+    tell('aegis:backtest-done', { at: Date.now() });
+    return result;
+  });
+  handle('panel-open', value => {
+    if (!panels) throw new Error('Окна недоступны.');
+    return panels.show(String(value.kind || ''));
+  });
   handle('studio-progress', () => studio.progress());
   handle('studio-last', () => studio.last());
   handle('studio-cancel', () => studio.cancel());
-  handle('studio-pick-history', () => pickFile('История XAUUSD M1'));
+  handle('studio-pick-history', (value, event) => pickFile('История XAUUSD M1', event));
   handle('agents-state', () => agents.state());
   handle('agents-update', value => agents.update(value));
   handle('agents-start', () => agents.start());

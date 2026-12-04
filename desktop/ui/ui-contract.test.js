@@ -52,3 +52,15 @@ test('settings open on every group and the chart has its controls', () => {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   assert.ok(html.includes('data-settings="account"'), 'nothing opens the account settings');
 });
+
+test('the side windows: page, ids, and an open button for each in the main window', async () => {
+  const page = await readFile(new URL('./panel.html', import.meta.url), 'utf8');
+  const src = await readFile(new URL('./panel-client.js', import.meta.url), 'utf8');
+  for (const [, id] of src.matchAll(/\$\('([A-Za-z0-9]+)'\)/g)) assert.ok(page.includes(`id="${id}"`), `panel-client.js: missing #${id}`);
+  for (const w of ['backtest', 'finrez', 'stats']) {
+    assert.ok(html.includes(`data-window="${w}"`), `no button opens ${w}`);
+    assert.ok(page.includes(`data-w="${w}"`), `no body for ${w}`);
+  }
+  const { PANELS } = await import('../electron/aegis-panels.js');
+  assert.deepEqual(Object.keys(PANELS).sort(), ['backtest', 'finrez', 'stats']);
+});

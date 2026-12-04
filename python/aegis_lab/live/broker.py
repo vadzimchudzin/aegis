@@ -82,15 +82,32 @@ class Broker:
         return 0.01
 
 
+def rollovers(opened: dt.datetime, closed: dt.datetime) -> int:
+    """Nights of swap between two New York times: each 17:00 crossed counts one, Wednesday three."""
+    n = 0
+    d = opened.date()
+    while True:
+        roll = dt.datetime.combine(d, dt.time(17, 0))
+        if roll > closed:
+            return n
+        if roll > opened:
+            n += 3 if roll.weekday() == 2 else 1 if roll.weekday() < 5 else 0
+        d += dt.timedelta(days=1)
+
+
 class PaperBroker(Broker):
     """Fills like catalog_bt: a stop order fills at its level, or at the open if price gapped
     through it; a stop loss is checked from the fill bar on, a target from the next bar on; a bar
     touching both counts as the stop. Cost is a fixed $/oz round trip plus slippage on stops."""
 
     def __init__(self, equity: float = 10_000.0, cost_rt: float = 0.12, slip: float = 0.03,
-                 spread: float = 0.3):
+                 spread: float = 0.3, swap_long: float = 0.0, swap_short: float = 0.0):
         self.cash = equity
         self.cost_rt, self.slip, self._spread = cost_rt, slip, spread
+        # $/oz credited (+) or charged (-) per night held over the 17:00 New York rollover;
+        # the Wednesday rollover counts three nights, as brokers book the weekend then.
+        self.swap_long, self.swap_short = swap_long, swap_short
+        self._ext: Dict[int, list] = {}  # pid -> [lowest low, highest high] while open
         self._orders: Dict[int, Order] = {}
         self._pos: Dict[int, Position] = {}
         self._fill_bar: Dict[int, dt.datetime] = {}
@@ -121,6 +138,8 @@ class PaperBroker(Broker):
                 self._sl0[pid] = o.sl
         for pid in list(self._pos):
             p = self._pos[pid]
+            ext = self._ext.setdefault(pid, [p.entry, p.entry])
+            ext[0], ext[1] = min(ext[0], bar.l), max(ext[1], bar.h)
             first = self._fill_bar.get(pid) == bar.t
             if p.sl:
                 gap = (not first) and (bar.o <= p.sl if p.side == 1 else bar.o >= p.sl)
@@ -142,11 +161,19 @@ class PaperBroker(Broker):
 
     def _exit(self, pid: int, px: float, why: str) -> None:
         p = self._pos.pop(pid)
-        pnl = (p.side * (px - p.entry) - self.cost_rt) * p.lots * OZ_PER_LOT
+        nights = rollovers(p.opened, self.now) if p.opened and self.now else 0
+        swap = (self.swap_long if p.side == 1 else self.swap_short) * nights
+        pnl = (p.side * (px - p.entry) - self.cost_rt + swap) * p.lots * OZ_PER_LOT
         self.cash += pnl
+        lo, hi = self._ext.pop(pid, [min(p.entry, px), max(p.entry, px)])
+        # MAE / MFE in $ per oz: the worst and best the trade showed while open
+        mae = (p.entry - lo) if p.side == 1 else (hi - p.entry)
+        mfe = (hi - p.entry) if p.side == 1 else (p.entry - lo)
         self.closed.append({"id": pid, "sleeve": p.sleeve, "side": p.side, "entry": p.entry, "exit": px,
                             "opened": p.opened, "closed": self.now, "why": why, "pnl": pnl,
-                            "lots": p.lots, "sl0": self._sl0.pop(pid, p.sl)})
+                            "lots": p.lots, "sl0": self._sl0.pop(pid, p.sl),
+                            "mae": max(0.0, mae), "mfe": max(0.0, mfe),
+                            "swap": swap * p.lots * OZ_PER_LOT})
 
     def closed_trade(self, pos_id) -> Optional[dict]:
         for c in reversed(self.closed):

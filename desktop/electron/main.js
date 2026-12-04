@@ -2,11 +2,12 @@
 // agents (trade memory, Telegram operator, repair, research, the news scanner) run as their own
 // Python processes; this shell starts, watches and commands them. GOLD-3Po is a separate product:
 // when it is installed, AEGIS plugs it in as its zones-and-footprint module (see g3po-module.js).
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, safeStorage, screen, shell } from 'electron';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { registerAegisIpc } from './aegis-ipc.js';
+import { createPanels } from './aegis-panels.js';
 import { traderPath } from './aegis-trader.js';
 import { createG3poModule, G3PO_RELEASES } from './g3po-module.js';
 
@@ -30,6 +31,7 @@ function log(scope, message) {
 }
 
 let mainWindow = null;
+let panels = null;
 
 // URL.origin is "null" for a custom scheme, so compare the scheme and host instead.
 export function isOwnUrl(value) {
@@ -39,7 +41,8 @@ export function isOwnUrl(value) {
 // Only the top frame of our own window, on our own origin, may call the backend.
 function allowed(event) {
   const frame = event.senderFrame;
-  if (!mainWindow || event.sender !== mainWindow.webContents || !frame || frame.parent) return false;
+  const ours = (mainWindow && event.sender === mainWindow.webContents) || (panels && panels.owns(event.sender));
+  if (!ours || !frame || frame.parent) return false;
   return isOwnUrl(frame.url);
 }
 
@@ -90,7 +93,7 @@ async function smokeTest() {
   const page = await net.fetch(`${ORIGIN}/`);
   const html = await page.text();
   if (!page.ok || !html.includes('aegisSuite') || !html.includes('g3poSuite')) throw new Error('The packaged UI is missing.');
-  for (const asset of ['/styles.css', '/workstation.css', '/theme-boot.js', '/aegis-client.js', '/chart-client.js', '/chart-view.js', '/chart-core.js', '/settings-client.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js']) {
+  for (const asset of ['/styles.css', '/workstation.css', '/theme-boot.js', '/aegis-client.js', '/chart-client.js', '/chart-view.js', '/chart-core.js', '/settings-client.js', '/panel.html', '/panel-client.js', '/stats-core.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js']) {
     const r = await net.fetch(ORIGIN + asset);
     if (!r.ok) throw new Error(`UI asset ${asset} returned HTTP ${r.status}.`);
   }
@@ -106,7 +109,9 @@ app.whenReady().then(async () => {
   }
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   app.on('second-instance', () => { if (mainWindow) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.focus(); } });
-  registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow: () => mainWindow, allowed, log });
+  panels = createPanels({ BrowserWindow, screen, getMain: () => mainWindow, origin: ORIGIN, isOwnUrl,
+    preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)) });
+  registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPath, getWindow: () => mainWindow, allowed, log, panels });
   registerG3poIpc();
   await createWindow();
 }).catch(error => {

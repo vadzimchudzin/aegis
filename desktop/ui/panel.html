@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru" data-theme="glass-dark" data-style="glass"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"><title>AEGIS</title><link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./workstation.css"><script src="./theme-boot.js"></script></head>
+<body class="panel-window"><div class="atmosphere" aria-hidden="true"></div>
+<header class="pw-head"><strong id="pwTitle">AEGIS</strong><span class="research-meta" id="pwPeriod"></span>
+<nav class="pw-links" aria-label="Окна"><button type="button" class="research-button" data-open="backtest">Бэктест</button><button type="button" class="research-button" data-open="finrez">Финрез</button><button type="button" class="research-button" data-open="stats">Статистика</button></nav></header>
+<div class="aegis-problem" id="pwProblem" role="alert" hidden></div>
+
+<main class="pw-body" data-w="backtest" hidden>
+<section class="pw-group"><h4>Данные</h4>
+<div class="research-actions"><button class="research-button" id="btPick" type="button">Файл истории…</button><span class="research-meta" id="btHistory">не выбран</span></div>
+<div class="research-fields"><label>С даты <input id="btFrom" type="date"></label><label>По дату <input id="btTo" type="date"></label><label title="Время сервера MT5 минус Нью-Йорк, для CSV-выгрузки">Сдвиг сервера, ч <input id="btOffset" type="number" min="-12" max="14" step="1" value="7"></label></div></section>
+<section class="pw-group"><h4>Стратегии</h4><div class="pw-checks" id="btNames"></div></section>
+<section class="pw-group"><h4>Издержки</h4>
+<div class="research-fields"><label title="Спред и комиссия за круг, $ на унцию">Спред + комиссия, $/унц. <input id="btCost" type="number" min="0" step="0.01" value="0.12"></label><label title="На исполнении стопа">Проскальзывание, $/унц. <input id="btSlip" type="number" min="0" step="0.01" value="0.03"></label><label title="За ночь после 17:00 NY; в среду ×3. Минус — списание">Своп покупки, $/унц. <input id="btSwapLong" type="number" step="0.01" value="0"></label><label title="За ночь после 17:00 NY; в среду ×3. Минус — списание">Своп продажи, $/унц. <input id="btSwapShort" type="number" step="0.01" value="0"></label></div></section>
+<section class="pw-group"><h4>Счёт и риск</h4>
+<div class="research-fields"><label>Депозит, $ <input id="btEquity" type="number" min="100" step="100" value="10000"></label><label>Размер сделок, × <input id="btScale" type="number" min="0.1" max="3" step="0.1" value="1"></label><label>Стоп по просадке, % <input id="btMaxDd" type="number" min="5" max="50" step="1" value="25"></label><label>Дневной убыток, % <input id="btDailyLoss" type="number" min="0.5" max="10" step="0.5" value="3"></label></div></section>
+<div class="research-actions pw-run"><button class="research-button primary" id="btRun" type="button">Запустить</button><button class="research-button" id="btCancel" type="button" hidden>Остановить</button><span class="research-meta" id="btNote"></span></div>
+<div class="studio-progress" id="btProgress" hidden><i></i></div>
+<section class="pw-group"><h4>Последний результат</h4><div class="detail-stats pw-facts" id="btFacts"><div class="research-meta">Бэктеста ещё не было.</div></div></section>
+</main>
+
+<main class="pw-body" data-w="finrez" hidden>
+<div class="detail-stats pw-facts pw-facts-4" id="frFacts"></div>
+<section class="pw-group"><h4>Капитал</h4><canvas class="pw-canvas" id="frEquity" height="170"></canvas></section>
+<section class="pw-group"><h4>Просадка от пика</h4><canvas class="pw-canvas" id="frDd" height="90"></canvas></section>
+<section class="pw-group"><h4>По месяцам, %</h4><div class="pw-table-wrap"><table class="pw-table pw-months" id="frMonths"></table></div></section>
+</main>
+
+<main class="pw-body" data-w="stats" hidden>
+<div class="detail-stats pw-facts pw-facts-4" id="stFacts"></div>
+<div class="pw-split">
+<section class="pw-group"><h4>Сделки <small class="research-meta" id="stCount"></small></h4>
+<div class="research-actions pw-filter"><select id="stSleeve" aria-label="Стратегия"><option value="">Все стратегии</option></select><select id="stSort" aria-label="Порядок"><option value="new">Сначала новые</option><option value="best">Сначала лучшие</option><option value="worst">Сначала худшие</option></select></div>
+<div class="pw-trades" id="stTrades" role="listbox" aria-label="Сделки"></div></section>
+<section class="pw-group pw-trade"><h4 id="stTradeTitle">Сделка</h4><canvas class="pw-canvas" id="stSnippet" height="230"></canvas><div class="detail-stats pw-facts" id="stTradeFacts"><div class="research-meta">Выберите сделку слева.</div></div></section>
+</div>
+<div class="pw-stack">
+<section class="pw-group"><h4>По стратегиям</h4><table class="pw-table" id="stBySleeve"></table></section>
+<section class="pw-group"><h4>Те же сделки в другом порядке, 1000 раз</h4><table class="pw-table" id="stMonte"></table><p class="research-meta">Итог от порядка не зависит. Зависит просадка: столько можно было потерять от пика при другом порядке тех же сделок.</p></section>
+</div>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="./panel-client.js"></script>
+</body></html>
