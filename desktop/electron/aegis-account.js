@@ -1,20 +1,30 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
-// The MT5 account AEGIS works with: which terminal, which login, which server. The password is
-// encrypted with the system keychain (Electron safeStorage) and only ever handed to our own
-// processes through the environment, never on a command line and never back to the window.
-const FIELDS = ['terminal', 'login', 'server', 'symbol', 'serverOffset'];
-const DEFAULTS = { terminal: '', login: '', server: '', symbol: 'XAUUSD', serverOffset: 7, password: '' };
+// The MT5 account AEGIS works with, the way G3Po does it: AEGIS attaches to the MT5 terminal that is
+// already open and logged in. It never asks for a password and keeps no credentials. Only the
+// terminal path (optional, to pick one of several installs), the symbol, the server time offset and
+// the quiet hours are stored.
+const FIELDS = ['terminal', 'symbol', 'serverOffset', 'quiet'];
+const DEFAULTS = { terminal: '', symbol: 'XAUUSD', serverOffset: 7, quiet: '' };
+const QUIET = /^\s*([01]?\d|2[0-3]):[0-5]\d\s*-\s*([01]?\d|2[0-3]):[0-5]\d\s*$/;
 
 function readJson(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
 }
 
-export function createAegisAccount({ dataDir, encrypt = text => text, decrypt = text => text }) {
+export function normalizeQuiet(text) {
+  const parts = String(text || '').split(/[,;]/).map(p => p.trim()).filter(Boolean);
+  for (const p of parts) if (!QUIET.test(p)) throw new Error(`Тихие часы: «${p}» не в формате ЧЧ:ММ-ЧЧ:ММ.`);
+  return parts.map(p => p.replace(/\s+/g, '')).join(', ');
+}
+
+export function createAegisAccount({ dataDir }) {
   mkdirSync(dataDir, { recursive: true });
   const file = path.join(dataDir, 'aegis-account.json');
-  let saved = { ...DEFAULTS, ...(readJson(file) || {}) };
+  const old = readJson(file) || {};
+  let saved = { ...DEFAULTS };
+  for (const key of FIELDS) if (old[key] !== undefined) saved[key] = old[key];
   const listeners = new Set();
 
   function write() {
@@ -22,56 +32,42 @@ export function createAegisAccount({ dataDir, encrypt = text => text, decrypt = 
     writeFileSync(tmp, JSON.stringify(saved));
     renameSync(tmp, file);
   }
-
-  function password() {
-    if (!saved.password) return '';
-    try { return decrypt(saved.password); } catch { return ''; }
-  }
+  // Credentials kept by an older version are dropped from disk on first start.
+  if (old.password || old.login || old.server) write();
 
   return {
-    // What the window may see: everything but the password.
     get() {
       const view = {};
       for (const key of FIELDS) view[key] = saved[key];
-      view.hasPassword = Boolean(saved.password);
       return view;
     },
     save(values = {}) {
       const next = { ...saved };
       if (typeof values.terminal === 'string') next.terminal = values.terminal.trim();
-      if (values.login !== undefined) {
-        const login = String(values.login).trim();
-        if (login && !/^\d{1,12}$/.test(login)) throw new Error('Логин MT5 — это номер счёта, только цифры.');
-        next.login = login;
-      }
-      if (typeof values.server === 'string') next.server = values.server.trim();
       if (typeof values.symbol === 'string' && values.symbol.trim()) next.symbol = values.symbol.trim();
       if (values.serverOffset !== undefined) {
         const offset = Number(values.serverOffset);
         if (!Number.isInteger(offset) || offset < -12 || offset > 14) throw new Error('Сдвиг времени сервера — целое число часов от −12 до 14.');
         next.serverOffset = offset;
       }
-      if (typeof values.password === 'string' && values.password) next.password = encrypt(values.password);
-      if (values.forgetPassword === true) next.password = '';
+      if (values.quiet !== undefined) next.quiet = normalizeQuiet(values.quiet);
       saved = next;
       write();
       for (const listener of listeners) listener();
       return this.get();
     },
-    // Command-line flags shared by the trader and the chart feed.
+    // Command-line flags shared by the trader and the chart feed. No login, no password.
     args() {
       return [
         ...(saved.terminal ? ['--path', saved.terminal] : []),
-        ...(saved.login ? ['--login', String(saved.login)] : []),
-        ...(saved.server ? ['--server', saved.server] : []),
         '--symbol', saved.symbol || 'XAUUSD',
         '--server-offset', String(saved.serverOffset ?? 7)
       ];
     },
-    env() {
-      const secret = password();
-      return secret ? { AEGIS_MT5_PASSWORD: secret } : {};
+    traderArgs() {
+      return [...this.args(), ...(saved.quiet ? ['--quiet', saved.quiet] : [])];
     },
+    env() { return {}; },
     onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); }
   };
 }

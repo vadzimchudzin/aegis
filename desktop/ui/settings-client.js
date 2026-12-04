@@ -27,8 +27,7 @@ async function loadAccount() {
   if (!bridge?.account || loaded) return;
   try {
     const a = await bridge.account();
-    for (const key of ['terminal', 'login', 'server', 'symbol', 'serverOffset']) form.elements[key].value = a[key] ?? '';
-    form.elements.password.placeholder = a.hasPassword ? 'сохранён — пусто, чтобы не менять' : 'пароль торгового счёта';
+    for (const key of ['terminal', 'symbol', 'serverOffset', 'quiet']) form.elements[key].value = a[key] ?? '';
     loaded = true;
   } catch (error) { toast(clean(error)); }
 }
@@ -82,10 +81,8 @@ if (dialog) {
     $('agentsSave').addEventListener('click', async () => {
       const values = {};
       for (const x of form.elements) if (x.name) values[x.name] = x.value;
-      if (!values.password) delete values.password;
       try {
         await bridge.saveAccount(values);
-        form.elements.password.value = '';
         loaded = false; await loadAccount();
         toast('Настройки сохранены');
       } catch (error) { toast(clean(error)); }

@@ -4,7 +4,7 @@ const money = (v, cur = 'USD') => (Number.isFinite(v) ? `${v.toLocaleString('ru-
 export function accountView(account, problem = '') {
   if (!account) {
     return { tone: problem ? 'warn' : 'off', chip: 'Счёт не подключён', rows: [], warnings: problem ? [problem] : [],
-      note: 'Укажите терминал, логин, пароль и сервер и нажмите «Сохранить».' };
+      note: 'Откройте MetaTrader 5 и войдите в счёт в терминале. AEGIS подключится сам, без пароля.' };
   }
   const kind = account.demo ? 'демо' : 'реальный';
   const warnings = [];
