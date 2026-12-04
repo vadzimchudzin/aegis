@@ -42,7 +42,7 @@ function sizeCanvas(c, cssH) {
 }
 
 // A line over time with a price axis on the right and a few dates below.
-function lineChart(c, points, { height, color, fill, zero, format }) {
+function lineChart(c, points, { height, color, fill = false, zero = null, format }) {
   const { ctx, w, h } = sizeCanvas(c, height);
   if (points.length < 2) return;
   const p = palette(), right = 58, bottom = 16;
@@ -216,6 +216,7 @@ const chosen = () => [...document.querySelectorAll('#btNames input:checked')].ma
 async function renderBacktest(saved) {
   try {
     const items = await studio.list();
+    await setupOptimize(items);
     const box = $('btNames'); box.replaceChildren();
     for (const it of items) {
       if (!it.strategy) continue;
@@ -248,6 +249,85 @@ async function run() {
   try { result = await studio.backtest(o); showLastFacts(); $('btNote').textContent = `готово за ${Math.round((Date.now() - started) / 1000)} с`; void panels?.open('finrez'); void panels?.open('stats'); }
   catch (e) { problem(`Бэктест: ${clean(e)}`); $('btNote').textContent = ''; }
   finally { clearInterval(poll); $('btRun').disabled = false; $('btCancel').hidden = true; $('btProgress').hidden = true; }
+}
+
+// ----------------------------------------------------------------------------- GA / WFA
+const OP_KEY = 'aegis-optimize';
+const DEFAULT_PARAMS = [{ path: 'target.r', lo: 1, hi: 4, step: 0.5 }, { path: 'sizing.risk_pct', lo: 0.2, hi: 0.5, step: 0.05 }];
+function paramRows(list) {
+  const t = $('opParams'); t.replaceChildren();
+  const h = el('tr'); h.append(...['Параметр', 'От', 'До', 'Шаг', ''].map(x => el('th', '', x))); t.append(h);
+  for (const p of list) {
+    const tr = el('tr');
+    const inp = (v, w, type = 'number') => { const i = el('input'); i.type = type; i.value = v; i.style.width = w; if (type === 'number') i.step = 'any'; const td = el('td'); td.append(i); return td; };
+    const del = el('button', 'research-button', '×'); del.type = 'button'; del.title = 'Убрать'; del.addEventListener('click', () => { tr.remove(); });
+    const tdd = el('td'); tdd.append(del);
+    tr.append(inp(p.path, '150px', 'text'), inp(p.lo, '64px'), inp(p.hi, '64px'), inp(p.step, '64px'), tdd);
+    t.append(tr);
+  }
+}
+const readParams = () => [...$('opParams').querySelectorAll('tr')].slice(1).map(tr => { const v = [...tr.querySelectorAll('input')].map(i => i.value.trim()); return { path: v[0], lo: v[1], hi: v[2], step: v[3] }; }).filter(p => p.path);
+const OP_FIELDS = ['opMode', 'opObjective', 'opMinTrades', 'opPop', 'opGens', 'opMutation', 'opTrain', 'opTest'];
+function opModeView() { for (const l of document.querySelectorAll('[data-wfa]')) l.hidden = $('opMode').value !== 'wfa'; }
+
+function renderOptimize(o) {
+  const box = $('opResult'); box.replaceChildren();
+  if (!o) return;
+  const names = o.params.map(p => p.path);
+  if (o.mode === 'wfa') {
+    const f = el('div', 'detail-stats pw-facts'); box.append(f);
+    const add = (k, v, c, t) => { const d = el('div'); if (t) d.title = t; d.append(el('span', '', k), el('b', c || '', v)); f.append(d); };
+    add('Вне выборки, всего', fmt.pct(o.oos?.return_pct), tone(o.oos?.return_pct), 'Склейка окон проверки: параметры там не подбирались');
+    add('В год', fmt.pct(o.oos?.cagr_pct), tone(o.oos?.cagr_pct)); add('Просадка', fmt.plain(o.oos?.max_dd_pct, '%'), 'sell-text');
+    add('Sharpe', fmt.plain(o.oos?.sharpe, '', 2)); add('Окон в плюсе', o.test_positive || '—');
+    add('Эффективность', fmt.plain(o.efficiency_pct, '%'), '', 'Какая часть годовой доходности подбора сохранилась на проверке. Ниже 50% — подгонка');
+    const t = el('table', 'pw-table'); const h = el('tr'); h.append(...['Подбор', 'Проверка', ...names, 'Подбор, %/год', 'Проверка, %/год'].map(x => el('th', '', x))); t.append(h);
+    for (const w of o.windows) {
+      const tr = el('tr'); const c = w.test_result?.cagr_pct;
+      tr.append(el('td', '', `${w.train[0].slice(0, 7)}…${w.train[1].slice(0, 7)}`), el('td', '', `${w.test[0].slice(0, 7)}…${w.test[1].slice(0, 7)}`), ...w.values.map(v => el('td', '', String(v))), el('td', '', fmt.plain(w.train_cagr_pct)), el('td', tone(c), fmt.plain(c)));
+      t.append(tr);
+    }
+    const wrap = el('div', 'pw-table-wrap'); wrap.append(t); box.append(wrap);
+    if (o.oos_curve?.length > 1) { const c = el('canvas', 'pw-canvas'); box.append(c); lineChart(c, o.oos_curve, { height: 120, color: palette().gold, format: v => `$${Math.round(v).toLocaleString('ru-RU')}` }); }
+  } else {
+    box.append(el('p', 'research-meta', `Проверено наборов: ${o.evaluated}. Это подбор на всём периоде, без проверки вне выборки: цифры завышены.`));
+    const t = el('table', 'pw-table'); const h = el('tr'); h.append(...[...names, 'Сделок', '%/год', 'Просадка', 'Sharpe', 'PF'].map(x => el('th', '', x))); t.append(h);
+    for (const r of o.top.slice(0, 10)) { const tr = el('tr'); tr.append(...r.values.map(v => el('td', '', String(v))), el('td', '', String(r.trades)), el('td', tone(r.cagr_pct), fmt.plain(r.cagr_pct)), el('td', '', fmt.plain(r.max_dd_pct, '%')), el('td', '', fmt.plain(r.sharpe, '', 2)), el('td', '', fmt.plain(r.profit_factor, '', 2))); t.append(tr); }
+    box.append(t);
+  }
+}
+
+async function setupOptimize(items) {
+  const sel = $('opName'); sel.replaceChildren();
+  for (const it of items) if (it.strategy) { const o = el('option', '', sleeveName(it.strategy.name)); o.value = it.strategy.name; sel.append(o); }
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(OP_KEY) || '{}'); } catch { saved = {}; }
+  for (const id of OP_FIELDS) if (saved[id] != null) $(id).value = saved[id];
+  if (saved.name) sel.value = saved.name;
+  paramRows(saved.params?.length ? saved.params : DEFAULT_PARAMS);
+  opModeView();
+  $('opMode').addEventListener('change', opModeView);
+  $('opAdd').addEventListener('click', () => { const cur = readParams(); cur.push({ path: '', lo: '', hi: '', step: '' }); paramRows(cur); });
+  $('opRun').addEventListener('click', optimizeRun);
+  try { renderOptimize(await studio.lastOptimize?.()); } catch { /* none yet */ }
+}
+
+async function optimizeRun() {
+  if (!historyFile) { toast('Сначала выберите файл истории.'); return; }
+  const params = readParams();
+  if (!params.length) { toast('Добавьте параметр.'); return; }
+  const keep = Object.fromEntries(OP_FIELDS.map(id => [id, $(id).value])); keep.name = $('opName').value; keep.params = params;
+  try { localStorage.setItem(OP_KEY, JSON.stringify(keep)); } catch { /* ignore */ }
+  const v = id => $(id).value;
+  const o = { name: keep.name, params, mode: v('opMode'), objective: v('opObjective'), minTrades: v('opMinTrades'), pop: v('opPop'), gens: v('opGens'), mutation: v('opMutation'), train: v('opTrain'), test: v('opTest'),
+    history: historyFile, from: v('btFrom'), to: v('btTo'), serverOffset: v('btOffset'), cost: v('btCost'), slip: v('btSlip'), swapLong: v('btSwapLong'), swapShort: v('btSwapShort'), equity: v('btEquity'), maxDd: v('btMaxDd'), dailyLoss: v('btDailyLoss') };
+  $('opRun').disabled = $('btRun').disabled = true; $('btCancel').hidden = false; $('btProgress').hidden = false; problem(''); $('opNote').textContent = 'идёт подбор…';
+  const bar = $('btProgress').firstElementChild; bar.style.width = '2%';
+  const poll = setInterval(async () => { try { const p = await studio.progress(); bar.style.width = `${Math.max(2, p.progress * 100)}%`; } catch { /* next tick */ } }, 1000);
+  const started = Date.now();
+  try { renderOptimize(await studio.optimize(o)); $('opNote').textContent = `готово за ${Math.round((Date.now() - started) / 1000)} с`; }
+  catch (e) { problem(`Подбор: ${clean(e)}`); $('opNote').textContent = ''; }
+  finally { clearInterval(poll); $('opRun').disabled = $('btRun').disabled = false; $('btCancel').hidden = true; $('btProgress').hidden = true; }
 }
 
 function render() {

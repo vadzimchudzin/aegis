@@ -237,3 +237,31 @@ class Stage2BacktestDetail(unittest.TestCase):
         self.assertLessEqual(len(s["c"]), 90)
         self.assertGreater(s["m"], 1)
         self.assertEqual(s["c"][0][0], "2024-01-02T09:25")
+
+
+class OptimizeTests(unittest.TestCase):
+    def test_grid_windows_chain(self):
+        from aegis_lab.studio import optimize as op
+        p = op.parse_param("target.r:1:2:0.5")
+        self.assertEqual(op.grid(p), [1.0, 1.5, 2.0])
+        s = op.apply({"target": {"r": 2}}, [p], (1.5,))
+        self.assertEqual(s["target"]["r"], 1.5)
+        w = op.windows(dt.date(2020, 1, 1), dt.date(2024, 1, 1), 2, 1)
+        self.assertEqual(len(w), 2)
+        self.assertEqual(w[0][1], dt.date(2022, 1, 1))
+        self.assertEqual(w[1], (dt.date(2021, 1, 1), dt.date(2023, 1, 1), dt.date(2024, 1, 1)))
+        c = op.chain([[["a", 100], ["b", 110]], [["c", 50], ["d", 55]]], 1000)
+        self.assertEqual(c[-1][1], 1210.0)
+        with self.assertRaises(ValueError):
+            op.parse_param("x:2:1:1")
+
+    def test_ga_finds_the_best_cell(self):
+        from aegis_lab.studio import optimize as op
+
+        class FakePool:
+            def map(self, jobs):
+                return [(v, {"trades": 50, "sharpe": -((v[0] - 3) ** 2) - (v[1] - 0.3) ** 2}) for v, _, _ in jobs]
+
+        params = [op.parse_param("a:1:5:0.5"), op.parse_param("b:0.1:0.5:0.1")]
+        ranked = op.ga(FakePool(), params, None, None, "sharpe", 10, pop=20, gens=15, seed=3)
+        self.assertEqual(ranked[0]["values"], [3.0, 0.3])

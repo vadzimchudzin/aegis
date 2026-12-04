@@ -84,6 +84,8 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     if (!panels) throw new Error('Окна недоступны.');
     return panels.show(String(value.kind || ''));
   });
+  handle('studio-optimize', value => studio.optimize(value));
+  handle('studio-optimize-last', () => studio.lastOptimize());
   handle('studio-progress', () => studio.progress());
   handle('studio-last', () => studio.last());
   handle('studio-cancel', () => studio.cancel());

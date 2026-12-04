@@ -1,6 +1,7 @@
 """Entry point of the AEGIS desktop backend (PyInstaller builds aegis-trader.exe from this file).
 
     aegis-trader.exe [trader options]            trade (see aegis_lab.live)
+    aegis-trader.exe optimize [options]          GA / walk-forward parameter search
     aegis-trader.exe backtest [backtest options] backtest strategy files (see aegis_lab.studio)
     aegis-trader.exe agents --config FILE        trade memory, Telegram operator, repair agent
     aegis-trader.exe feed --out FILE             chart candles, quote and account for the app
@@ -15,6 +16,10 @@ if (_repo_python / "aegis_lab").is_dir() and str(_repo_python) not in sys.path:
 
 
 def main(argv):
+    if argv and argv[0] == "optimize":
+        from aegis_lab.studio.optimize import main as optimize
+
+        return optimize(argv[1:])
     if argv and argv[0] == "backtest":
         from aegis_lab.studio.backtest import main as backtest
 
@@ -34,4 +39,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()  # the optimizer runs backtests in worker processes of this same exe
     raise SystemExit(main(sys.argv[1:]))

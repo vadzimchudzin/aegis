@@ -101,11 +101,44 @@ export function createAegisStudio({ command, args = [], cwd, dataDir, defaultsDi
     return JSON.parse(readFileSync(outFile, 'utf8'));
   }
 
+  // GA alone, or GA inside walk-forward: picks parameters of one strategy file on past data only.
+  const PARAM = /^[A-Za-z0-9_.]{1,60}$/;
+  async function optimize(opts = {}) {
+    if (job) throw new Error('Уже идёт бэктест или подбор.');
+    const history = String(opts.history || '');
+    if (!history || !existsSync(history)) throw new Error('Выберите файл истории (CSV-выгрузка M1 из MT5).');
+    const params = (Array.isArray(opts.params) ? opts.params : [])
+      .filter(p => p && PARAM.test(String(p.path)) && [p.lo, p.hi, p.step].every(v => Number.isFinite(Number(v))))
+      .map(p => `${p.path}:${Number(p.lo)}:${Number(p.hi)}:${Number(p.step)}`);
+    if (!params.length) throw new Error('Добавьте хотя бы один параметр для подбора.');
+    const outFile = path.join(results, 'optimize.json');
+    const a = ['--file', fileOf(opts.name), '--bars', history, '--json', outFile, '--progress',
+      '--mode', opts.mode === 'ga' ? 'ga' : 'wfa', '--objective', ['sharpe', 'return', 'calmar', 'pf'].includes(opts.objective) ? opts.objective : 'sharpe',
+      '--pop', String(num(opts.pop, 16)), '--gens', String(num(opts.gens, 8)), '--mutation', String(num(opts.mutation, 0.2)),
+      '--min-trades', String(num(opts.minTrades, 30)), '--train', String(num(opts.train, 3)), '--test', String(num(opts.test, 1)),
+      '--equity', String(num(opts.equity, 10000)), '--cost', String(num(opts.cost, 0.12)), '--slip', String(num(opts.slip, 0.03)),
+      '--swap-long', String(num(opts.swapLong, 0)), '--swap-short', String(num(opts.swapShort, 0)),
+      '--max-dd', String(num(opts.maxDd, 25)), '--daily-loss', String(num(opts.dailyLoss, 3)), '--server-offset', String(num(opts.serverOffset, 7))];
+    for (const p of params) a.push('--param', p);
+    if (opts.from) a.push('--from', String(opts.from));
+    if (opts.to) a.push('--to', String(opts.to));
+    progress = 0;
+    const r = await run(['optimize', ...a], p => { progress = p; });
+    let summary = null;
+    try { summary = JSON.parse(r.out.trim().split('\n').filter(Boolean).pop()); } catch { summary = null; }
+    if (r.code !== 0) throw new Error(summary?.error || r.err.split('\n').filter(Boolean).pop() || `код ${r.code}`);
+    return JSON.parse(readFileSync(outFile, 'utf8'));
+  }
+
+  function lastOptimize() {
+    try { return JSON.parse(readFileSync(path.join(results, 'optimize.json'), 'utf8')); } catch { return null; }
+  }
+
   function last() {
     try { return JSON.parse(readFileSync(path.join(results, 'last.json'), 'utf8')); } catch { return null; }
   }
 
   function cancel() { if (job) job.kill(); return true; }
 
-  return { dir, list, save, remove, backtest, last, cancel, progress: () => ({ running: Boolean(job), progress }) };
+  return { dir, list, save, remove, backtest, optimize, lastOptimize, last, cancel, progress: () => ({ running: Boolean(job), progress }) };
 }
