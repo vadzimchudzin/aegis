@@ -24,12 +24,7 @@ export function registerAegisIpc({ app, ipcMain, dialog, safeStorage, userDataPa
     defaultsDir: app.isPackaged ? path.join(process.resourcesPath, 'aegis-strategies') : fileURLToPath(new URL('../../strategies/', import.meta.url)),
     log: message => log('studio', message)
   });
-  const secureStore = safeStorage.isEncryptionAvailable();
-  const account = createAegisAccount({
-    dataDir: userDataPath,
-    encrypt: text => (secureStore ? `enc:${safeStorage.encryptString(text).toString('base64')}` : text),
-    decrypt: text => (text.startsWith('enc:') ? safeStorage.decryptString(Buffer.from(text.slice(4), 'base64')) : text)
-  });
+  const account = createAegisAccount({ dataDir: userDataPath });
   const chart = createAegisChart({ command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account, log: message => log('chart', message) });
   const trader = createAegisTrader({
     command, args: devArgs(), cwd: aegisDir, dataDir: userDataPath, account,

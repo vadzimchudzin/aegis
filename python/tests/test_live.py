@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from aegis_lab.live.broker import PaperBroker
-from aegis_lab.live.engine import RiskLimits, RiskManager, RiskState, Trader
+from aegis_lab.live.engine import RiskLimits, RiskManager, RiskState, Trader, in_quiet, parse_quiet
 from aegis_lab.live.sleeves import Bar, RangeBreakout, Timed, at, session_of
 
 
@@ -72,6 +72,32 @@ class TraderTest(unittest.TestCase):
         self.assertEqual(br.positions(), [])
         self.assertEqual(tr.risk.st.halted, "day")
         self.assertGreater(br.equity(), 10_000 * 0.97)
+
+    def test_quiet_hours_block_entries_then_trading_resumes(self):
+        br, tr = self.make([Timed("asia", 1.0, enter=1805, leave=200)])
+        tr.control.quiet = parse_quiet("18:00-18:30")
+        run(tr, br, flat_bars(dt.datetime(2026, 3, 2, 17, 55), 20))  # 17:55-18:14, entry at 18:05 is quiet
+        self.assertEqual(br.positions(), [])
+        self.assertTrue(tr.status()["quiet"])
+        run(tr, br, flat_bars(dt.datetime(2026, 3, 2, 18, 30), 2))
+        self.assertFalse(tr.status()["quiet"])
+
+    def test_quiet_hours_close_open_trades(self):
+        br, tr = self.make([Timed("asia", 1.0, enter=1805, leave=200)])
+        tr.control.quiet = parse_quiet("18:20-18:40")
+        run(tr, br, flat_bars(dt.datetime(2026, 3, 2, 18, 0), 15))
+        self.assertEqual(len(br.positions()), 1)
+        run(tr, br, flat_bars(dt.datetime(2026, 3, 2, 18, 15), 10))
+        self.assertEqual(br.positions(), [])
+
+    def test_quiet_parse_and_midnight(self):
+        q = parse_quiet("22:00-02:00, 12:30-13:00")
+        self.assertEqual(q, [(1320, 120), (750, 780)])
+        self.assertTrue(in_quiet(dt.datetime(2026, 3, 2, 23, 0), q))
+        self.assertTrue(in_quiet(dt.datetime(2026, 3, 2, 1, 59), q))
+        self.assertFalse(in_quiet(dt.datetime(2026, 3, 2, 2, 0), q))
+        with self.assertRaises(ValueError):
+            parse_quiet("25:00-01:00")
 
     def test_wide_spread_blocks_entry(self):
         br, tr = self.make([Timed("asia", 1.0, enter=1805, leave=200)], RiskLimits(max_spread=0.2))

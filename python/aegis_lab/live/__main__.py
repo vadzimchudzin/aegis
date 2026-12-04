@@ -21,7 +21,7 @@ import time
 import urllib.request
 
 from .broker import MT5Broker, PaperBroker
-from .engine import Control, RiskLimits, RiskManager, RiskState, Trader
+from .engine import Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
 
@@ -69,6 +69,11 @@ def read_control(path: pathlib.Path, trader: Trader) -> None:
         return
     c = trader.control
     c.paused = bool(d.get("paused", False))
+    if "quiet" in d:  # the app can change quiet hours without a restart
+        try:
+            c.quiet = parse_quiet(d.get("quiet") or "")
+        except ValueError as e:
+            print("WARNING:", e, flush=True)
     seq = d.get("seq")
     if seq is not None and seq != getattr(trader, "_seq", None):
         trader._seq = seq
@@ -120,9 +125,10 @@ def main() -> None:
     ap.add_argument("--equity", type=float, default=10_000)
     ap.add_argument("--scale", type=float, default=1.0, help="multiplies every sleeve's size")
     ap.add_argument("--state", default=str(pathlib.Path.home() / "aegis-live-state.json"))
-    ap.add_argument("--login", type=int)
+    ap.add_argument("--login", type=int, help="only to check the open terminal is on this account")
     ap.add_argument("--password", default=os.environ.get("AEGIS_MT5_PASSWORD"))
     ap.add_argument("--server")
+    ap.add_argument("--quiet", default="", help="New York hours with no trading, e.g. '22:00-02:00,12:30-13:00'")
     ap.add_argument("--path", help="terminal64.exe of the MT5 terminal to attach to")
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--server-offset", type=int, default=7, help="broker server time minus New York")
@@ -147,6 +153,7 @@ def main() -> None:
             bars = [b for b in bars if b.t >= dt.datetime.fromisoformat(a.start)]
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
+        tr.control.quiet = parse_quiet(a.quiet)
         replay(tr, br, bars, report_every_day=False)
         by = {}
         for c in br.closed:
@@ -166,12 +173,17 @@ def main() -> None:
     if not mt5.initialize(**kw):
         raise SystemExit(f"MT5 initialize failed: {mt5.last_error()}")
     acc = mt5.account_info()
+    if acc is None or not getattr(acc, "login", 0):
+        raise SystemExit("MT5 открыт, но не вошёл в счёт: войдите в счёт в самом терминале MT5")
+    if a.login and int(acc.login) != a.login:
+        raise SystemExit(f"в терминале открыт счёт #{acc.login}, а ожидался #{a.login}")
     demo = int(getattr(acc, "trade_mode", 0)) == getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0)
     if not demo and not a.allow_real:
         raise SystemExit(f"account #{acc.login} on {acc.server} is not a demo account; "
                          f"pass --allow-real to trade it")
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
+    tr.control.quiet = parse_quiet(a.quiet)
     status = pathlib.Path(a.status) if a.status else None
     control = pathlib.Path(a.control) if a.control else None
     extra = {"account": int(acc.login), "server": acc.server, "demo": demo, "scale": a.scale,
