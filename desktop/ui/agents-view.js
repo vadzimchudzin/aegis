@@ -12,6 +12,7 @@ export function agentsView(st) {
     ['Telegram', s.telegramTokenSet ? (s.telegramAllowed ? 'настроен' : 'нет вашего ID') : 'нет токена', s.telegramTokenSet && s.telegramAllowed ? 'up' : ''],
     ['Модель', s.modelName ? s.modelName.split('/').pop() : 'не задана', s.modelName ? 'up' : ''],
     yes(s.repair !== false, 'Ремонт'),
+    hindsightStat(s, a.hindsight),
     ['Сбои сейчас', a.faults?.length ? String(a.faults.length) : 'нет', a.faults?.length ? 'down' : 'up']
   ];
   const m = a.memory_stats;
@@ -24,6 +25,12 @@ export function agentsView(st) {
     .filter(Boolean);
   return { stats, memory, problems, log: (a.log || []).slice(-30).reverse(), running: Boolean(st?.running),
     lab: labRows(a.lab), labBusy: a.lab?.busy ? a.lab.progress || 'идёт' : '', mood: moodText(a.mood) };
+}
+
+function hindsightStat(s, h) {
+  if (!s.hindsightUrl) return ['Долгая память', 'не подключена', ''];
+  if (!h || h.ok == null) return ['Долгая память', 'ждёт первой записи', ''];
+  return h.ok ? ['Долгая память', `${h.retained} записей`, 'up'] : ['Долгая память', 'сервер не отвечает', 'down'];
 }
 
 const STAGES = { shadow: ['проверка вживую', ''], ready: ['ждёт /promote', 'up'], rejected: ['отклонён', 'down'],
@@ -57,7 +64,7 @@ export function moodText(m) {
 export function formToUpdate(values) {
   const out = {};
   for (const [k, v] of Object.entries(values)) {
-    if (['telegramToken', 'modelKey', 'speechKey', 'myfxbookPassword'].includes(k)) { if (v) out[k] = v; continue; }
+    if (['telegramToken', 'modelKey', 'speechKey', 'myfxbookPassword', 'hindsightKey'].includes(k)) { if (v) out[k] = v; continue; }
     out[k] = v;
   }
   return out;

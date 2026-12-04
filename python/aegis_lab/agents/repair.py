@@ -115,12 +115,20 @@ class Repair:
             "Запрещено менять: лимиты риска, размеры позиций, стратегии, логику входов и выходов. "
             "Если сбой внешний (сеть, терминал, брокер) — diff не давай, скажи что сделать человеку.\n\n"
             f"Сбой ({f.kind}):\n{f.text}\n\nЖурнал (конец):\n{self.log_tail(6000)}\n{code}")
+        mind = getattr(self, "mind", None)
+        if mind:
+            past = mind.recall(f"похожие сбои и как их чинили: {f.kind} {f.text[:300]}", tags=["repair"])
+            if past:
+                prompt += f"\n\nПохожие сбои раньше (долгая память):\n{past[:3000]}"
         try:
             answer = self.chat([{"role": "user", "content": prompt}])
         except Exception as e:
             self.notify(f"🔧 Ремонт: модель недоступна ({e!r}). Сбой: {f.text[:300]}")
             return None
         (d / "diagnosis.md").write_text(answer, encoding="utf-8")
+        if mind:
+            mind.retain(f"Сбой {f.kind}: {f.text[:500]}\nДиагноз: {answer.split('```')[0].strip()[:1500]}",
+                        context="диагноз агента-ремонтника Aegis", tags=["repair"], document_id=f"repair-{stamp}")
         m = re.search(r"```diff\n([\s\S]+?)```", answer)
         text = answer.split("```")[0].strip()[:1500]
         if m and self.source_root:

@@ -133,3 +133,16 @@ test('voice and repair-source settings reach the agents process; a wrong source 
   assert.deepEqual(cfg.speech, { base_url: 'https://api.openai.com/v1', model: 'whisper-1', api_key: 'SK' });
   assert.deepEqual(cfg.repair, { enabled: true, source_root: src });
 });
+
+test('Hindsight address goes into the run config; the key stays a secret', async () => {
+  const { createAegisAgents } = await import('./aegis-agents.js');
+  const fs = await import('node:fs'); const os = await import('node:os'); const p = await import('node:path');
+  const dir = fs.mkdtempSync(p.join(os.tmpdir(), 'hs-'));
+  const trader = { files: { status: p.join(dir, 's.json'), control: p.join(dir, 'c.json'), log: p.join(dir, 'l.log') } };
+  const a = createAegisAgents({ command: 'x', cwd: dir, dataDir: dir, trader, spawn: () => { throw new Error('no'); } });
+  assert.throws(() => a.update({ hindsightUrl: 'not a url' }), /Hindsight/);
+  const st = a.update({ hindsightUrl: 'http://127.0.0.1:8888', hindsightBank: 'gold', hindsightKey: 'sek' });
+  assert.equal(st.settings.hindsightKeySet, true);
+  assert.equal(st.settings.hindsightKey, undefined);
+  assert.equal(JSON.stringify(st).includes('sek'), false);
+});

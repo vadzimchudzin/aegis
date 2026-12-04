@@ -8,12 +8,13 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-const SECRETS = ['telegramToken', 'modelKey', 'speechKey', 'myfxbookPassword'];
+const SECRETS = ['telegramToken', 'modelKey', 'speechKey', 'myfxbookPassword', 'hindsightKey'];
 export const AGENT_DEFAULTS = {
   wanted: false, memoryDir: '', telegramAllowed: '', modelUrl: 'https://openrouter.ai/api/v1', modelName: '',
   speechUrl: '', speechModel: 'whisper-1', repair: true, sourceRoot: '', reportAt: '17:05',
   researchBars: '', researchEvery: '7', demoSessions: '10',
-  stalkers: false, stalkersEvery: '30', stalkersCount: '4', feeds: '', myfxbookEmail: ''
+  stalkers: false, stalkersEvery: '30', stalkersCount: '4', feeds: '', myfxbookEmail: '',
+  hindsightUrl: '', hindsightBank: 'aegis'
 };
 // setting -> [label, min, max]
 const NUMBERS = {
@@ -80,6 +81,11 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
       if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`${label}: от ${lo} до ${hi}.`);
     }
     parseFeeds(next.feeds);
+    if (next.hindsightUrl) {
+      let u; try { u = new URL(next.hindsightUrl); } catch { throw new Error('Hindsight: нужен адрес, например http://127.0.0.1:8888'); }
+      if (!/^https?:$/.test(u.protocol)) throw new Error('Hindsight: нужен http(s) адрес.');
+    }
+    if (next.hindsightBank && !/^[\w.-]{1,64}$/.test(next.hindsightBank)) throw new Error('Hindsight: имя банка — латиница, цифры, точка, дефис.');
     if (next.sourceRoot && !existsSync(path.join(next.sourceRoot, 'python', 'aegis_lab')))
       throw new Error('Папка исходников: нужен корень репозитория aegis (в нём есть python/aegis_lab).');
     for (const k of SECRETS) {
@@ -106,6 +112,7 @@ export function createAegisAgents({ command, args = [], cwd, dataDir, trader, st
         strategies_dir: strategiesDir, shadow_dir: shadowDir, bars: settings.researchBars || null,
         every_days: Number(settings.researchEvery), demo_sessions: Number(settings.demoSessions), cost: 0.12
       } : null,
+      hindsight: settings.hindsightUrl ? { url: settings.hindsightUrl, bank: settings.hindsightBank || 'aegis', api_key: secret('hindsightKey') } : null,
       lab_request: files.labRequest,
       swarm_request: files.swarmRequest,
       stalkers: settings.stalkers ? {

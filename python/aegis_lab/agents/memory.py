@@ -28,6 +28,7 @@ class Memory:
         days = self._read(self.days_file)
         self._last_day = days[-1]["day"] if days else None
         self._day: Optional[dict] = None
+        self.mind = None  # optional Hindsight: trades and days are also kept there as text
 
     @staticmethod
     def _read(p: pathlib.Path) -> List[dict]:
@@ -68,6 +69,12 @@ class Memory:
             with self.trades_file.open("a", encoding="utf-8") as f:
                 for t in new:
                     f.write(json.dumps(t, ensure_ascii=False, default=str) + "\n")
+        if self.mind:
+            from .hindsight import trade_text
+
+            for t in new:
+                self.mind.retain(trade_text(t), context="закрытая сделка Aegis", tags=["trade", f"strategy:{t.get('sleeve')}"],
+                                 timestamp=t.get("closed"), document_id=f"trade-{t.get('id')}")
         self._observe_day(status)
         if new:
             self.write_summary()
@@ -105,6 +112,10 @@ class Memory:
         with self.days_file.open("a", encoding="utf-8") as f:
             f.write(json.dumps(d, ensure_ascii=False) + "\n")
         self._last_day = d["day"]
+        if self.mind:
+            from .hindsight import day_text
+
+            self.mind.retain(day_text(d), context="итог торгового дня Aegis", tags=["day"], document_id=f"day-{d['day']}")
 
     def flush(self):
         """Write the day in progress (on shutdown)."""

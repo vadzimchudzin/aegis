@@ -27,3 +27,10 @@ test('lab candidates and mood', () => {
   assert.match(v.mood, /\+0\.50 \(12 новостей\).*71%.*retail_crowded_long/);
   assert.equal(agentsView({}).mood, '');
 });
+
+test('long-term memory line', () => {
+  const row = st => agentsView(st).stats.find(r => r[0] === 'Долгая память');
+  assert.equal(row({ settings: {} })[1], 'не подключена');
+  assert.equal(row({ settings: { hindsightUrl: 'http://h' }, status: { hindsight: { ok: true, retained: 12 } } })[1], '12 записей');
+  assert.equal(row({ settings: { hindsightUrl: 'http://h' }, status: { hindsight: { ok: false } } })[2], 'down');
+});
