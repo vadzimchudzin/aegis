@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld('goldStudio', Object.freeze({
   save: (strategy, previous) => ipcRenderer.invoke('aegis:studio-save', { strategy: JSON.parse(JSON.stringify(strategy)), previous: previous || null }),
   remove: name => ipcRenderer.invoke('aegis:studio-remove', { name: String(name) }),
   backtest: options => ipcRenderer.invoke('aegis:studio-backtest', JSON.parse(JSON.stringify(options || {}))),
+  optimize: options => ipcRenderer.invoke('aegis:studio-optimize', JSON.parse(JSON.stringify(options || {}))),
+  lastOptimize: () => ipcRenderer.invoke('aegis:studio-optimize-last'),
   progress: () => ipcRenderer.invoke('aegis:studio-progress'),
   last: () => ipcRenderer.invoke('aegis:studio-last'),
   cancel: () => ipcRenderer.invoke('aegis:studio-cancel'),
