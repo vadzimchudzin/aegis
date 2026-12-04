@@ -94,7 +94,7 @@ async function smokeTest() {
   const page = await net.fetch(`${ORIGIN}/`);
   const html = await page.text();
   if (!page.ok || !html.includes('aegisSuite') || !html.includes('g3poSuite')) throw new Error('The packaged UI is missing.');
-  for (const asset of ['/styles.css', '/workstation.css', '/theme-boot.js', '/aegis-client.js', '/chart-client.js', '/chart-view.js', '/chart-core.js', '/settings-client.js', '/panel.html', '/panel-client.js', '/stats-core.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js']) {
+  for (const asset of ['/styles.css', '/workstation.css', '/theme-boot.js', '/aegis-client.js', '/chart-client.js', '/chart-view.js', '/chart-core.js', '/settings-client.js', '/panel.html', '/panel-client.js', '/stats-core.js', '/studio-client.js', '/agents-client.js', '/g3po-client.js', '/diag-client.js', '/diag-view.js']) {
     const r = await net.fetch(ORIGIN + asset);
     if (!r.ok) throw new Error(`UI asset ${asset} returned HTTP ${r.status}.`);
   }

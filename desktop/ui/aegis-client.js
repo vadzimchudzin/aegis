@@ -59,8 +59,12 @@ function render(state) {
   document.querySelector('.aegis-meter .m10')?.style.setProperty('left', `${10 / limit * 100}%`);
   document.querySelector('.aegis-meter .m15')?.style.setProperty('left', `${15 / limit * 100}%`);
   if (s.limits) {
-    $('aegisRiskNote').textContent = `Лимиты: день −${s.limits.daily_loss_pct}% · просадка ${(s.limits.dd_ladder || []).map(x => x[0] + '% ×' + x[1]).join(', ')} · стоп ${s.limits.max_dd_pct}% · спред до $${s.limits.max_spread}`;
+    const wk = s.limits.weekly_loss_pct ? ` · неделя −${s.limits.weekly_loss_pct}%` : '';
+    const mo = s.limits.monthly_loss_pct ? ` · месяц −${s.limits.monthly_loss_pct}%` : '';
+    const news = s.news ? ` · сейчас новости: ${s.news}` : s.next_news ? ` · след. новость ${s.next_news}` : '';
+    $('aegisRiskNote').textContent = `Лимиты: день −${s.limits.daily_loss_pct}%${wk}${mo} · просадка ${(s.limits.dd_ladder || []).map(x => x[0] + '% ×' + x[1]).join(', ')} · стоп ${s.limits.max_dd_pct}% · спред до $${s.limits.max_spread}${news}`;
   }
+  if ($('aegisNextNews') && s.next_news) $('aegisNextNews').textContent = `Следующая важная новость: ${s.next_news} (Нью-Йорк). Открытые сделки во время новостей держат свои стопы.`;
 
   const list = $('aegisSleeves'); list.replaceChildren();
   for (const sv of sleeveView(s)) {
