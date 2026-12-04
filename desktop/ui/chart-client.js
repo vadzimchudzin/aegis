@@ -15,7 +15,8 @@ const sleeveName = key => NAMES[key] || key || '—';
 
 let tf = 'M5', bars = [], calc = null, marks = [], placed = [], links = [], positions = [], orders = [];
 let view = createViewport({ barSpacing: 8, rightOffset: 6 });
-let layers = { marks: true, ema: true, vwap: true, bb: false, sessions: true, volume: true };
+let layers = { marks: true, ema: true, vwap: true, bb: false, sessions: true, volume: true, zones: true, footprint: false, delta: false };
+let zones = [], fp = null, fpByT = new Map();
 let hover = null, drag = null, raf = 0, lastFirstT = null, spread = null;
 try { Object.assign(layers, JSON.parse(localStorage.getItem(LAYERS_KEY) || '{}')); tf = localStorage.getItem(TF_KEY) || tf; } catch { /* ignore */ }
 if (!TIMEFRAME_SECONDS[tf]) tf = 'M5';
@@ -43,7 +44,7 @@ function rgba(color, alpha) {
 function layout() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const plotW = Math.max(10, w - AXIS_W), plotH = Math.max(10, h - TIME_H);
-  const volH = layers.volume ? Math.round(plotH * 0.16) : 0;
+  const volH = layers.volume || layers.delta ? Math.round(plotH * (layers.delta ? 0.2 : 0.16)) : 0;
   return { w, h, plotW, plotH, priceH: plotH - volH, volTop: plotH - volH, volH };
 }
 
@@ -83,7 +84,26 @@ function paint() {
     }
   }
 
-  if (layers.volume) {
+  if (layers.delta) {
+    // per-bar delta as bars around the middle line, cumulative delta as a line over them
+    const mid = L.volTop + L.volH / 2;
+    let maxD = 1, minC = Infinity, maxC = -Infinity;
+    for (let i = from; i <= to; i++) { const f = fpByT.get(bars[i].t); if (f) { maxD = Math.max(maxD, Math.abs(f.delta)); minC = Math.min(minC, f.cum); maxC = Math.max(maxC, f.cum); } }
+    for (let i = from; i <= to; i++) {
+      const f = fpByT.get(bars[i].t); if (!f) continue;
+      const hh = f.delta / maxD * (L.volH / 2 - 4);
+      ctx.fillStyle = rgba(f.delta >= 0 ? c.up : c.down, 0.55);
+      ctx.fillRect(x(i) - Math.max(1, view.barSpacing * 0.35), hh >= 0 ? mid - hh : mid, Math.max(1, view.barSpacing * 0.7), Math.max(1, Math.abs(hh)));
+    }
+    if (maxC > minC) {
+      ctx.strokeStyle = rgba(c.gold, 0.9); ctx.lineWidth = 1.2; ctx.beginPath(); let on = false;
+      for (let i = from; i <= to; i++) { const f = fpByT.get(bars[i].t); if (!f) continue; const py = L.volTop + 4 + (maxC - f.cum) / (maxC - minC) * (L.volH - 8); if (on) ctx.lineTo(x(i), py); else { ctx.moveTo(x(i), py); on = true; } }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = c.line; ctx.beginPath(); ctx.moveTo(0, L.volTop + 0.5); ctx.lineTo(L.plotW, L.volTop + 0.5); ctx.moveTo(0, mid + 0.5); ctx.lineTo(L.plotW, mid + 0.5); ctx.stroke();
+    ctx.fillStyle = c.muted; ctx.font = font(9); ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(fp ? 'дельта · накопленная' : 'дельта: нет тиков от MT5', 6, L.volTop + 3);
+  } else if (layers.volume) {
     let maxV = 1;
     for (let i = from; i <= to; i++) maxV = Math.max(maxV, bars[i].v);
     for (let i = from; i <= to; i++) {
@@ -113,6 +133,20 @@ function paint() {
     line(calc.bb.up, rgba(c.blue, 0.5), 1); line(calc.bb.down, rgba(c.blue, 0.5), 1);
   }
 
+  if (layers.zones) {
+    ctx.font = font(9); ctx.textBaseline = 'top'; ctx.textAlign = 'left';
+    for (const z of zones) {
+      const y0 = y(z.high), y1 = y(z.low);
+      if (y1 < 0 || y0 > L.priceH) continue;
+      const tone = z.side === 'sell' ? c.down : c.up, a = 0.05 + 0.12 * Math.min(1, Math.max(0, Number(z.strength) || 0));
+      ctx.fillStyle = rgba(tone, a); ctx.fillRect(0, y0, L.plotW, Math.max(1, y1 - y0));
+      ctx.strokeStyle = rgba(tone, 0.45); ctx.setLineDash(z.state === 'UNTESTED' ? [] : [3, 3]);
+      ctx.strokeRect(0.5, Math.round(y0) + 0.5, L.plotW - 1, Math.max(1, Math.round(y1 - y0))); ctx.setLineDash([]);
+      ctx.fillStyle = rgba(tone, 0.9);
+      ctx.fillText(`G3Po ${z.side === 'sell' ? 'продажи' : 'покупки'} ${Number(z.low).toFixed(2)}–${Number(z.high).toFixed(2)} · ${Math.round((Number(z.strength) || 0) * 100)}%${z.state ? ` · ${String(z.state).toLowerCase()}` : ''}`, 6, y0 < 4 ? Math.max(4, y1 - 13) : y0 + 2);
+    }
+  }
+
   const bodyW = Math.max(1, Math.min(view.barSpacing * 0.7, 18));
   for (let i = from; i <= to; i++) {
     const b = bars[i], px = Math.round(x(i)) + 0.5, color = b.c >= b.o ? c.up : c.down;
@@ -120,6 +154,27 @@ function paint() {
     ctx.beginPath(); ctx.moveTo(px, y(b.h)); ctx.lineTo(px, y(b.l)); ctx.stroke();
     const top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
     ctx.fillRect(px - bodyW / 2, top, bodyW, Math.max(1, bot - top));
+  }
+
+  if (layers.footprint && fp) {
+    // wide bars: numbers sell × buy per level; narrow bars: level shading and the point of control
+    const wide = view.barSpacing >= 46, stepPx = Math.abs(y(0) - y(fp.step));
+    ctx.font = font(Math.max(8, Math.min(10, stepPx - 2))); ctx.textBaseline = 'middle';
+    for (let i = from; i <= to; i++) {
+      const f = fpByT.get(bars[i].t); if (!f) continue;
+      const px = x(i), half = Math.max(2, view.barSpacing * 0.45);
+      let maxL = 1; for (const [, b, s2] of f.levels) maxL = Math.max(maxL, b + s2);
+      for (const [p, b, s2] of f.levels) {
+        const yy = y(p), tone = b >= s2 ? c.up : c.down, k = (b + s2) / maxL;
+        ctx.fillStyle = rgba(tone, 0.08 + 0.3 * k * Math.abs(b - s2) / Math.max(1, b + s2));
+        ctx.fillRect(px - half, yy - stepPx / 2, half * 2, Math.max(1, stepPx - 0.5));
+        if (wide && stepPx >= 9) {
+          ctx.fillStyle = rgba(c.down, 0.95); ctx.textAlign = 'right'; ctx.fillText(String(Math.round(s2)), px - 2, yy);
+          ctx.fillStyle = rgba(c.up, 0.95); ctx.textAlign = 'left'; ctx.fillText(String(Math.round(b)), px + 2, yy);
+        }
+      }
+      if (f.poc != null) { ctx.strokeStyle = rgba(c.gold, 0.95); ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px - half, y(f.poc)); ctx.lineTo(px + half, y(f.poc)); ctx.stroke(); }
+    }
   }
 
   if (layers.ema) { line(calc.ema20, rgba(c.gold, 0.9)); line(calc.ema50, rgba(c.blue, 0.85)); line(calc.ema200, rgba(c.violet, 0.85), 1.4); }
@@ -316,6 +371,7 @@ $('chartToggles').addEventListener('click', e => {
   layers[b.dataset.layer] = !layers[b.dataset.layer];
   b.setAttribute('aria-pressed', String(layers[b.dataset.layer]));
   try { localStorage.setItem(LAYERS_KEY, JSON.stringify(layers)); } catch { /* ignore */ }
+  if (b.dataset.layer === 'footprint' || b.dataset.layer === 'delta') void poll();
   draw();
 });
 for (const b of $('chartToggles').querySelectorAll('button')) b.setAttribute('aria-pressed', String(layers[b.dataset.layer]));
@@ -329,7 +385,7 @@ function empty(text) {
 async function poll() {
   if (!bridge?.chart) { empty('График работает в настольном приложении AEGIS.'); return; }
   let data;
-  try { data = await bridge.chart(tf, 1500); } catch (error) { empty(String(error?.message || error)); return; }
+  try { data = await bridge.chart(tf, 1500, layers.footprint || layers.delta); } catch (error) { empty(String(error?.message || error)); return; }
   window.dispatchEvent(new CustomEvent('aegis:feed', { detail: data }));
   if (data.tick) {
     $('chartBid').textContent = data.tick.bid.toFixed(2);
@@ -347,6 +403,8 @@ async function poll() {
     followNewBars(view, next.filter(b => b.t > lastT).length);
   }
   bars = next; lastFirstT = bars[0]?.t ?? null;
+  fp = data.fp || null;
+  fpByT = new Map((fp?.bars || []).map(f => [f.t, f]));
   recompute();
   const a = calc.atr[bars.length - 1];
   $('chartAtr').textContent = Number.isFinite(a) ? a.toFixed(2) : '—';
@@ -364,6 +422,7 @@ function takeState(state) {
   renderDecisions();
 }
 window.addEventListener('aegis:state', e => takeState(e.detail));
+window.addEventListener('g3po:zones', e => { zones = Array.isArray(e.detail?.zones) ? e.detail.zones : []; draw(); });
 
 function renderDecisions() {
   const box = $('decisionList');

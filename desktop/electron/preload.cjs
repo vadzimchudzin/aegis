@@ -10,7 +10,7 @@ contextBridge.exposeInMainWorld('goldAegis', Object.freeze({
   account: () => ipcRenderer.invoke('aegis:account'),
   saveAccount: values => ipcRenderer.invoke('aegis:account-save', JSON.parse(JSON.stringify(values || {}))),
   pickTerminal: () => ipcRenderer.invoke('aegis:account-pick-terminal'),
-  chart: (tf, count) => ipcRenderer.invoke('aegis:chart', { tf: String(tf || ''), count: Number.isInteger(count) ? count : undefined })
+  chart: (tf, count, footprint) => ipcRenderer.invoke('aegis:chart', { tf: String(tf || ''), count: Number.isInteger(count) ? count : undefined, footprint: footprint === undefined ? undefined : Boolean(footprint) })
 }));
 
 contextBridge.exposeInMainWorld('goldStudio', Object.freeze({

@@ -43,7 +43,11 @@ function render(state) {
 
 async function refresh() {
   if (!bridge) return render(null);
-  try { render(await bridge.zones()); } catch { render(null); }
+  let state = null;
+  try { state = await bridge.zones(); } catch { state = null; }
+  render(state);
+  // the main chart draws the same zones
+  window.dispatchEvent(new CustomEvent('g3po:zones', { detail: state }));
 }
 
 if ($('g3poSuite')) {
