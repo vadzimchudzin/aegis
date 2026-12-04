@@ -20,3 +20,10 @@ document.querySelector('.brand-mark')?.addEventListener('click', e => { e.preven
 let first = 'aegis';
 try { first = localStorage.getItem('aegis-view') || 'aegis'; } catch { /* ignore */ }
 show(first);
+
+// Backtest, P&L and statistics open as their own windows that stick to this one.
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-window]');
+  if (!b) return;
+  if (window.aegisPanels) window.aegisPanels.open(b.dataset.window).catch(() => {});
+});

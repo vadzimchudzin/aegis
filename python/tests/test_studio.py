@@ -198,3 +198,42 @@ class Check(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(backtest.main(["--check", "--file", str(p)]), 0)
+
+
+class Stage2BacktestDetail(unittest.TestCase):
+    def test_rollovers_count_wednesday_triple(self):
+        import datetime as dt
+        from aegis_lab.live.broker import rollovers
+        mon = dt.datetime(2024, 1, 1, 10, 0)  # Monday
+        self.assertEqual(rollovers(mon, dt.datetime(2024, 1, 1, 16, 59)), 0)
+        self.assertEqual(rollovers(mon, dt.datetime(2024, 1, 2, 9, 0)), 1)
+        self.assertEqual(rollovers(mon, dt.datetime(2024, 1, 4, 9, 0)), 1 + 1 + 3)
+
+    def test_swap_mae_mfe_on_paper_fills(self):
+        import datetime as dt
+        from aegis_lab.live.broker import PaperBroker
+        from aegis_lab.live.sleeves import Bar
+        b = PaperBroker(10_000, cost_rt=0.0, slip=0.0, swap_long=-0.5)
+        t0 = dt.datetime(2024, 1, 1, 16, 58)
+        b.feed(Bar(t0, 2000, 2000, 2000, 2000))
+        b.buy_stop("x", 2001, 1.0, 1990, 2010)
+        b.feed(Bar(t0 + dt.timedelta(minutes=1), 2000, 2002, 1999, 2001.5))  # fills at 2001
+        b.feed(Bar(t0 + dt.timedelta(minutes=3), 2001, 2003, 1996, 2002))   # after 17:00
+        b.feed(Bar(t0 + dt.timedelta(minutes=4), 2004, 2011, 2003, 2010))   # target
+        c = b.closed[-1]
+        self.assertEqual(c["why"], "target")
+        self.assertAlmostEqual(c["mae"], 5.0)
+        self.assertAlmostEqual(c["mfe"], 10.0)
+        self.assertAlmostEqual(c["swap"], -50.0)
+        self.assertAlmostEqual(c["pnl"], (9.0 - 0.5) * 100)
+
+    def test_snippet_has_candles_around_the_trade(self):
+        import datetime as dt
+        from aegis_lab.live.sleeves import Bar
+        from aegis_lab.studio.backtest import snippet
+        t0 = dt.datetime(2024, 1, 2, 9, 0)
+        bars = [Bar(t0 + dt.timedelta(minutes=i), 2000 + i, 2001 + i, 1999 + i, 2000.5 + i) for i in range(600)]
+        s = snippet(bars, [x.t for x in bars], t0 + dt.timedelta(minutes=100), t0 + dt.timedelta(minutes=400))
+        self.assertLessEqual(len(s["c"]), 90)
+        self.assertGreater(s["m"], 1)
+        self.assertEqual(s["c"][0][0], "2024-01-02T09:25")

@@ -11,6 +11,7 @@ the daily equity curve and every trade, so the app can draw it.
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime as dt
 import json
 import pathlib
@@ -71,9 +72,32 @@ def load_bars(path, start=None, end=None, server_offset: int = 7) -> List[Bar]:
             zip(df.index, df.o.to_numpy(), df.h.to_numpy(), df.l.to_numpy(), df.c.to_numpy())]
 
 
+SNIPPETS = 600      # trades (newest) that get a piece of chart around them
+SNIPPET_CANDLES = 90
+
+
+def snippet(bars: List[Bar], times: List[dt.datetime], opened: dt.datetime, closed: dt.datetime) -> dict:
+    """Candles around one trade: a quarter of its length before and after, at least 30 minutes,
+    merged so the piece has at most SNIPPET_CANDLES candles. Returns {m: minutes per candle, c: [[t,o,h,l,c]]}."""
+    span = max((closed - opened).total_seconds() / 60, 1)
+    pad = max(30, span / 4)
+    a = bisect.bisect_left(times, opened - dt.timedelta(minutes=pad))
+    b = bisect.bisect_right(times, closed + dt.timedelta(minutes=pad))
+    seg = bars[a:b]
+    if not seg:
+        return {"m": 1, "c": []}
+    step = max(1, -(-len(seg) // SNIPPET_CANDLES))
+    out = []
+    for i in range(0, len(seg), step):
+        g = seg[i:i + step]
+        out.append([g[0].t.isoformat(timespec="minutes"), g[0].o, max(x.h for x in g), min(x.l for x in g), g[-1].c])
+    return {"m": step, "c": out}
+
+
 def run(sleeves: List[Sleeve], bars: List[Bar], equity=10_000.0, cost=0.12, slip=0.03, spread=0.3,
-        limits: Optional[RiskLimits] = None, progress: Optional[Callable[[float], None]] = None) -> dict:
-    br = PaperBroker(equity, cost_rt=cost, slip=slip, spread=spread)
+        limits: Optional[RiskLimits] = None, progress: Optional[Callable[[float], None]] = None,
+        swap_long: float = 0.0, swap_short: float = 0.0, snippets: int = SNIPPETS) -> dict:
+    br = PaperBroker(equity, cost_rt=cost, slip=slip, spread=spread, swap_long=swap_long, swap_short=swap_short)
     log: List[str] = []
     tr = Trader(br, sleeves, RiskManager(limits or RiskLimits(), RiskState()), None, log=log.append)
     curve, day, peak, mdd = [], None, equity, 0.0
@@ -91,15 +115,21 @@ def run(sleeves: List[Sleeve], bars: List[Bar], equity=10_000.0, cost=0.12, slip
             mdd = max(mdd, 1 - e / peak)
         if progress and i % 50_000 == 0:
             progress(i / n)
-    return summarize(br, curve, equity, mdd, bars, log)
+    return summarize(br, curve, equity, mdd, bars, log, snippets)
 
 
-def summarize(br, curve, equity, mdd, bars, log) -> dict:
+def summarize(br, curve, equity, mdd, bars, log, snippets: int = 0) -> dict:
     end = br.equity()
     trades = [{"sleeve": c["sleeve"], "side": c["side"], "entry": round(c["entry"], 2),
                "exit": round(c["exit"], 2), "lots": round(c["lots"], 2), "why": c["why"],
                "opened": c["opened"].isoformat(), "closed": c["closed"].isoformat(),
-               "pnl": round(c["pnl"], 2)} for c in br.closed]
+               "pnl": round(c["pnl"], 2), "sl0": round(c["sl0"], 2) if c.get("sl0") else None,
+               "mae": round(c.get("mae", 0.0), 2), "mfe": round(c.get("mfe", 0.0), 2),
+               "swap": round(c.get("swap", 0.0), 2)} for c in br.closed]
+    if snippets and trades and bars:
+        times = [b.t for b in bars]
+        for c, t in list(zip(br.closed, trades))[-snippets:]:
+            t["chart"] = snippet(bars, times, c["opened"], c["closed"])
     yrs = max((bars[-1].t - bars[0].t).days / 365.25, 1e-9) if bars else 1.0
     rets = [b[1] / a[1] - 1 for a, b in zip(curve, curve[1:]) if a[1]]
     sharpe = 0.0
@@ -153,6 +183,8 @@ def main(argv=None) -> int:
     ap.add_argument("--cost", type=float, default=0.12, help="$/oz round trip")
     ap.add_argument("--slip", type=float, default=0.03, help="$/oz on stop fills")
     ap.add_argument("--spread", type=float, default=0.3, help="$/oz, for the max-spread gate")
+    ap.add_argument("--swap-long", type=float, default=0.0, help="$/oz per night for longs (negative = charge)")
+    ap.add_argument("--swap-short", type=float, default=0.0, help="$/oz per night for shorts (negative = charge)")
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--max-dd", type=float, default=25.0)
     ap.add_argument("--daily-loss", type=float, default=3.0)
@@ -185,7 +217,8 @@ def main(argv=None) -> int:
         return 2
     prog = (lambda f: print(f"progress {f:.3f}", file=sys.stderr, flush=True)) if a.progress else None
     res = run(sleeves, bars, a.equity, a.cost, a.slip, a.spread,
-              RiskLimits(max_dd_pct=a.max_dd, daily_loss_pct=a.daily_loss), prog)
+              RiskLimits(max_dd_pct=a.max_dd, daily_loss_pct=a.daily_loss), prog,
+              swap_long=a.swap_long, swap_short=a.swap_short)
     res["from"], res["to"] = bars[0].t.isoformat(), bars[-1].t.isoformat()
     out = json.dumps(res)
     if a.json:

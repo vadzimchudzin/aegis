@@ -85,7 +85,8 @@ export function createAegisStudio({ command, args = [], cwd, dataDir, defaultsDi
       '--equity', String(num(opts.equity, 10000)), '--cost', String(num(opts.cost, 0.12)),
       '--slip', String(num(opts.slip, 0.03)), '--max-dd', String(num(opts.maxDd, 25)),
       '--daily-loss', String(num(opts.dailyLoss, 3)), '--scale', String(num(opts.scale, 1)),
-      '--server-offset', String(num(opts.serverOffset, 7))];
+      '--server-offset', String(num(opts.serverOffset, 7)),
+      '--swap-long', String(num(opts.swapLong, 0)), '--swap-short', String(num(opts.swapShort, 0))];
     if (opts.from) a.push('--from', String(opts.from));
     if (opts.to) a.push('--to', String(opts.to));
     if (names.length) for (const n of names) a.push('--file', fileOf(n));
