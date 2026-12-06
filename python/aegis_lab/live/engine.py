@@ -265,6 +265,7 @@ class Trader:
         self.stale_after = dt.timedelta(minutes=5)
         self.journal = None  # audit.Journal: every decision, hash-chained, written at the time
         self._load()
+        self._reconciled = False
 
     # ---------------------------------------------------------------- persistence
     def _load(self):
@@ -317,6 +318,16 @@ class Trader:
     def step(self, now: dt.datetime, bars) -> None:
         self.last_step = now
         self.last_bar = bars[-1].t if bars else None
+        if not self._reconciled:
+            # Rebuild the open-position baseline from the broker before managing trades.
+            # Otherwise the first post-restart _record() can miss positions already open in MT5.
+            try:
+                self._seen = {p.id: p for p in self.b.positions()}
+                self._reconciled = True
+                if self._seen:
+                    self._say(now, f"restart reconciliation: tracking {len(self._seen)} open broker position(s)")
+            except Exception as e:
+                self.log(f"restart reconciliation failed; will retry: {e!r}")
         c = self.control
         if c.reset_halt:
             c.reset_halt = False

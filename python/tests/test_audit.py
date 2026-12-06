@@ -34,6 +34,14 @@ class AuditTest(unittest.TestCase):
         self.p.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.assertFalse(audit.verify(audit.read(self.p))[0])
 
+    def test_corrupt_journal_cannot_be_extended(self):
+        lines = self.p.read_text(encoding="utf-8").splitlines()
+        rec = json.loads(lines[0]); rec["text"] = "edited"
+        lines[0] = json.dumps(rec)
+        self.p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not appendable"):
+            audit.Journal(self.p)
+
     def test_csv_and_json_export(self):
         d = pathlib.Path(tempfile.mkdtemp())
         self.assertEqual(audit.main([str(self.p), "--csv", str(d / "a.csv"), "--json", str(d / "a.json")]), 0)

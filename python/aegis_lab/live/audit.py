@@ -28,10 +28,12 @@ class Journal:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.prev, self.n = GENESIS, 0
         if self.path.exists():
-            for line in self.path.read_text(encoding="utf-8").splitlines():
-                if line.strip():
-                    rec = json.loads(line)
-                    self.prev, self.n = rec["hash"], rec["n"]
+            records = read(self.path)
+            ok, bad, message = verify(records)
+            if not ok:
+                raise ValueError(f"journal is not appendable: {message} (line {bad})")
+            if records:
+                self.prev, self.n = records[-1]["hash"], records[-1]["n"]
 
     def write(self, t: str, kind: str, text: str, **data) -> dict:
         body = {"n": self.n + 1, "t": t, "kind": kind, "text": text,
