@@ -5,7 +5,7 @@ import { sleeveView, statusView, money, pct } from './aegis-view.js';
 
 const bridge = window.goldAegis;
 const $ = id => document.getElementById(id);
-const FIELDS = { scale: 'aegisScale', maxDd: 'aegisMaxDd', dailyLoss: 'aegisDailyLoss', maxSpread: 'aegisMaxSpread' };
+const FIELDS = { scale: 'aegisScale', maxDd: 'aegisMaxDd', dailyLoss: 'aegisDailyLoss', maxSpread: 'aegisMaxSpread', weeklyLoss: 'aegisWeeklyLoss', monthlyLoss: 'aegisMonthlyLoss', newsMinutes: 'aegisNewsMinutes' };
 let last = null, busy = false, filled = false;
 
 function toast(text) {
@@ -42,6 +42,7 @@ function render(state) {
   if (!filled && state.prefs) {
     for (const [key, id] of Object.entries(FIELDS)) $(id).value = state.prefs[key];
     $('aegisAllowReal').checked = state.prefs.allowReal === true;
+    $('aegisNews').checked = state.prefs.news !== false;
     filled = true;
   }
 
@@ -58,8 +59,12 @@ function render(state) {
   document.querySelector('.aegis-meter .m10')?.style.setProperty('left', `${10 / limit * 100}%`);
   document.querySelector('.aegis-meter .m15')?.style.setProperty('left', `${15 / limit * 100}%`);
   if (s.limits) {
-    $('aegisRiskNote').textContent = `Лимиты: день −${s.limits.daily_loss_pct}% · просадка ${(s.limits.dd_ladder || []).map(x => x[0] + '% ×' + x[1]).join(', ')} · стоп ${s.limits.max_dd_pct}% · спред до $${s.limits.max_spread}`;
+    const wk = s.limits.weekly_loss_pct ? ` · неделя −${s.limits.weekly_loss_pct}%` : '';
+    const mo = s.limits.monthly_loss_pct ? ` · месяц −${s.limits.monthly_loss_pct}%` : '';
+    const news = s.news ? ` · сейчас новости: ${s.news}` : s.next_news ? ` · след. новость ${s.next_news}` : '';
+    $('aegisRiskNote').textContent = `Лимиты: день −${s.limits.daily_loss_pct}%${wk}${mo} · просадка ${(s.limits.dd_ladder || []).map(x => x[0] + '% ×' + x[1]).join(', ')} · стоп ${s.limits.max_dd_pct}% · спред до $${s.limits.max_spread}${news}`;
   }
+  if ($('aegisNextNews') && s.next_news) $('aegisNextNews').textContent = `Следующая важная новость: ${s.next_news} (Нью-Йорк). Открытые сделки во время новостей держат свои стопы.`;
 
   const list = $('aegisSleeves'); list.replaceChildren();
   for (const sv of sleeveView(s)) {
@@ -98,7 +103,7 @@ async function act(name, fn, done) {
 }
 
 function options() {
-  const o = { allowReal: $('aegisAllowReal').checked };
+  const o = { allowReal: $('aegisAllowReal').checked, news: $('aegisNews').checked };
   for (const [key, id] of Object.entries(FIELDS)) o[key] = Number($(id).value);
   return o;
 }

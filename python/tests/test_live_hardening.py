@@ -166,6 +166,21 @@ class MT5AdapterTest(unittest.TestCase):
         self.assertEqual(len(m.sent), 3)
         self.assertEqual(m.sent[-1]["price"], 2010.3)
 
+    def test_lost_answer_does_not_send_the_entry_twice(self):
+        m, b = self.broker([10012])  # timeout, but the server opened the position
+        m.positions = []
+        real = m.order_send
+
+        def send(req):
+            r = real(req)
+            m.positions.append(types.SimpleNamespace(ticket=777, magic=req["magic"]))
+            return r
+        m.order_send = send
+        m.positions_get = lambda symbol=None: list(m.positions)
+        m.orders_get = lambda symbol=None: []
+        self.assertEqual(b.market("asia", 1, 0.1, 1990.0), 777)
+        self.assertEqual(len(m.sent), 1)
+
     def test_permanent_error_is_not_retried(self):
         m, b = self.broker([10019])  # no money
         self.assertIsNone(b.market("asia", 1, 0.1, 1990.0))

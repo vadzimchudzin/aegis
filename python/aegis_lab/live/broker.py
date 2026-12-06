@@ -292,11 +292,32 @@ class MT5Broker(Broker):
     TRANSIENT = (10004, 10012, 10020, 10021, 10024, 10031)  # requote, timeout, price changed,
     # off quotes, too many requests, no connection: worth another try with a fresh price
     INVALID_PRICE = (10015, 10016)  # invalid price / stops: a stop level the market already passed
+    # no answer, timeout, no connection: the server may have taken the order anyway
+    AMBIGUOUS = (None, 10012, 10031)
+
+    def _tickets(self, mg: int):
+        """Tickets of our open positions and pending orders with this magic, or None if unknown."""
+        try:
+            items = list(self.mt5.positions_get(symbol=self.symbol) or ()) + \
+                list(self.mt5.orders_get(symbol=self.symbol) or ())
+        except Exception:
+            return None
+        return {int(x.ticket) for x in items if int(getattr(x, "magic", -1)) == mg}
 
     def _send(self, req, tries: int = 3) -> Optional[int]:
         sleep = self.sleep
         self.last_retcode = None
+        opening = req.get("action") in (self.mt5.TRADE_ACTION_DEAL, self.mt5.TRADE_ACTION_PENDING) \
+            and "position" not in req and "magic" in req
+        before = self._tickets(req["magic"]) if opening else None
         for i in range(tries):
+            if i and before is not None and self.last_retcode in self.AMBIGUOUS:
+                # never send an entry twice: a lost answer can hide an order that went through
+                now = self._tickets(req["magic"])
+                new = (now or set()) - before
+                if new:
+                    print(f"order went through despite {self.last_retcode}: ticket {min(new)}", flush=True)
+                    return min(new)
             if req.get("action") == self.mt5.TRADE_ACTION_DEAL and "price" in req:
                 t = self.mt5.symbol_info_tick(self.symbol)
                 buy = req["type"] == self.mt5.ORDER_TYPE_BUY
@@ -310,6 +331,10 @@ class MT5Broker(Broker):
             if code is not None and code not in self.TRANSIENT:
                 return None
             sleep(0.5 * (i + 1))
+        if before is not None and self.last_retcode in self.AMBIGUOUS:
+            new = (self._tickets(req["magic"]) or set()) - before
+            if new:
+                return min(new)
         return None
 
     def _rnd(self, px: float) -> float:
