@@ -10,6 +10,10 @@ contextBridge.exposeInMainWorld('goldAegis', Object.freeze({
   account: () => ipcRenderer.invoke('aegis:account'),
   saveAccount: values => ipcRenderer.invoke('aegis:account-save', JSON.parse(JSON.stringify(values || {}))),
   pickTerminal: () => ipcRenderer.invoke('aegis:account-pick-terminal'),
+  system: () => ipcRenderer.invoke('aegis:system'),
+  journalVerify: () => ipcRenderer.invoke('aegis:journal-verify'),
+  journalExport: () => ipcRenderer.invoke('aegis:journal-export'),
+  saveSystem: values => ipcRenderer.invoke('aegis:system-save', { autostart: values?.autostart === true, notify: values?.notify === true }),
   chart: (tf, count, footprint) => ipcRenderer.invoke('aegis:chart', { tf: String(tf || ''), count: Number.isInteger(count) ? count : undefined, footprint: footprint === undefined ? undefined : Boolean(footprint) })
 }));
 

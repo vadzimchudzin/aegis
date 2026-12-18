@@ -31,6 +31,8 @@ class RiskLimits:
     max_lots: float = 5.0  # all open and pending volume together
     asia_stop_pct: float = 2.0  # disaster stop on the stopless Asia position
     max_risk_pct: float = 1.0  # any one trade
+    weekly_loss_pct: float = 0.0  # 0 = off; over it: flatten and no entries until next week
+    monthly_loss_pct: float = 0.0  # 0 = off; over it: flatten and no entries until next month
 
 
 @dataclass
@@ -38,7 +40,11 @@ class RiskState:
     peak: float = 0.0
     day: Optional[str] = None
     day_start: float = 0.0
-    halted: str = ""  # "" | "day" | "dd"
+    halted: str = ""  # "" | "day" | "week" | "month" | "dd"
+    week: Optional[str] = None
+    week_start: float = 0.0
+    month: Optional[str] = None
+    month_start: float = 0.0
 
 
 class RiskManager:
@@ -47,10 +53,21 @@ class RiskManager:
 
     def update(self, now: dt.datetime, equity: float) -> Optional[str]:
         """Returns a reason to flatten everything, or None."""
-        day = session_of(now).isoformat()
+        sess = session_of(now)
+        day = sess.isoformat()
+        week = f"{sess.isocalendar()[0]}-W{sess.isocalendar()[1]:02d}"
+        month = sess.strftime("%Y-%m")
         if self.st.day != day:
             self.st.day, self.st.day_start = day, equity
             if self.st.halted == "day":
+                self.st.halted = ""
+        if self.st.week != week:
+            self.st.week, self.st.week_start = week, equity
+            if self.st.halted == "week":
+                self.st.halted = ""
+        if self.st.month != month:
+            self.st.month, self.st.month_start = month, equity
+            if self.st.halted == "month":
                 self.st.halted = ""
         self.st.peak = max(self.st.peak, equity)
         if self.st.halted:
@@ -58,6 +75,12 @@ class RiskManager:
         if equity < self.st.day_start * (1 - self.lim.daily_loss_pct / 100):
             self.st.halted = "day"
             return f"daily loss over {self.lim.daily_loss_pct}%"
+        if self.lim.weekly_loss_pct and equity < self.st.week_start * (1 - self.lim.weekly_loss_pct / 100):
+            self.st.halted = "week"
+            return f"weekly loss over {self.lim.weekly_loss_pct}%"
+        if self.lim.monthly_loss_pct and equity < self.st.month_start * (1 - self.lim.monthly_loss_pct / 100):
+            self.st.halted = "month"
+            return f"monthly loss over {self.lim.monthly_loss_pct}%"
         if equity < self.st.peak * (1 - self.lim.max_dd_pct / 100):
             self.st.halted = "dd"
             return f"drawdown over {self.lim.max_dd_pct}% from peak {self.st.peak:.0f}"
@@ -102,30 +125,128 @@ class Control:
     # quiet hours, New York time: [(start_minute, end_minute), ...]; a window may cross midnight.
     # Inside one nothing is open and nothing new is entered; trading resumes by itself after it.
     quiet: list = field(default_factory=list)
+    news: list = field(default_factory=list)  # [(New York time, event)], from load_news
+    news_before: int = 15  # minutes with no new entries before a top event
+    news_after: int = 15  # and after it; open trades keep their stops
+
+
+DAYS = {"пн": 0, "вт": 1, "ср": 2, "чт": 3, "пт": 4, "сб": 5, "вс": 6,
+        "mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+# Thin, gappy days for gold: no trading at all on these (month, day), every year.
+HOLIDAYS = ((12, 24), (12, 25), (12, 31), (1, 1))
+
+
+def _days(spec: str) -> frozenset:
+    """'пт' | 'пн-ср' | 'пн,ср' (commas are split earlier, so '+' joins: 'пн+ср')."""
+    out = set()
+    for piece in spec.split("+"):
+        if "-" in piece:
+            a, b = (DAYS[x] for x in piece.split("-"))
+            out.update(range(a, b + 1) if a <= b else [*range(a, 7), *range(0, b + 1)])
+        else:
+            out.add(DAYS[piece])
+    return frozenset(out)
 
 
 def parse_quiet(text: str) -> list:
-    """'22:00-02:00, 12:30-13:00' -> [(1320, 120), (750, 780)]."""
+    """'22:00-02:00, пт 16:30-17:00, пн+ср 12:30-13:00, 2026-12-26, праздники' ->
+    [(1320, 120), (990, 1020, {4}), (750, 780, {0, 2}), ('date', date), ('holidays',)].
+    A day prefix names the day the window starts on (New York). A date or 'праздники'
+    (24, 25, 31 December and 1 January) is a whole day with no trading."""
     out = []
     for part in (text or "").replace(";", ",").split(","):
         part = part.strip()
         if not part:
             continue
+        low = part.lower()
+        if low in ("праздники", "holidays"):
+            out.append(("holidays",))
+            continue
         try:
-            a, b = (x.strip() for x in part.split("-"))
+            out.append(("date", dt.date.fromisoformat(low)))
+            continue
+        except ValueError:
+            pass
+        days = None
+        if " " in low and low.split(None, 1)[0][:1].isalpha():
+            spec, low = low.split(None, 1)
+            try:
+                days = _days(spec)
+            except KeyError:
+                raise ValueError(f"тихие часы: '{part}': день недели пишется как пн, вт, ср, чт, пт, сб, вс")
+        try:
+            a, b = (x.strip() for x in low.split("-"))
             ah, am = (int(x) for x in a.split(":"))
             bh, bm = (int(x) for x in b.split(":"))
         except ValueError:
             raise ValueError(f"тихие часы: '{part}' не в формате ЧЧ:ММ-ЧЧ:ММ")
         if not (0 <= ah < 24 and 0 <= bh < 24 and 0 <= am < 60 and 0 <= bm < 60) or (ah, am) == (bh, bm):
             raise ValueError(f"тихие часы: '{part}' вне суток или пустой интервал")
-        out.append((ah * 60 + am, bh * 60 + bm))
+        out.append((ah * 60 + am, bh * 60 + bm) if days is None else (ah * 60 + am, bh * 60 + bm, days))
     return out
 
 
+def friday_close(hhmm: str) -> list:
+    """Weekend gap guard: '16:30' -> a Friday window from 16:30 to the 17:00 close, so every
+    position is closed before the weekend and nothing new opens."""
+    if not hhmm:
+        return []
+    h, m = (int(x) for x in hhmm.split(":"))
+    if not (12 <= h < 17 and 0 <= m < 60):
+        raise ValueError("закрытие в пятницу: время между 12:00 и 16:59 по Нью-Йорку")
+    return [(h * 60 + m, 17 * 60, frozenset({4}))]
+
+
+def load_news(path, min_importance: int = 3) -> list:
+    """calendar.csv (time = UTC epoch, event, importance) -> sorted New York datetimes of events
+    at or above `min_importance` (3: NFP, CPI, FOMC)."""
+    import csv
+    from zoneinfo import ZoneInfo
+
+    ny = ZoneInfo("America/New_York")
+    out = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                if int(r.get("importance") or 0) >= min_importance:
+                    t = dt.datetime.fromtimestamp(int(r["time"]), dt.timezone.utc).astimezone(ny)
+                    out.append((t.replace(tzinfo=None), r["event"]))
+    except (OSError, ValueError, KeyError):
+        return []
+    return sorted(out)
+
+
+def news_near(now: dt.datetime, news: list, before: int, after: int) -> Optional[str]:
+    """The event whose window [t - before, t + after] minutes holds `now`, or None."""
+    for t, name in news:
+        if t - dt.timedelta(minutes=before) <= now <= t + dt.timedelta(minutes=after):
+            return f"{name} {t:%H:%M}"
+        if t > now + dt.timedelta(minutes=before):
+            break
+    return None
+
+
 def in_quiet(now: dt.datetime, quiet: list) -> bool:
-    m = now.hour * 60 + now.minute
-    return any((a <= m < b) if a < b else (m >= a or m < b) for a, b in quiet)
+    m, wd, day = now.hour * 60 + now.minute, now.weekday(), now.date()
+    for w in quiet:
+        if w[0] == "holidays":
+            if (day.month, day.day) in HOLIDAYS:
+                return True
+            continue
+        if w[0] == "date":
+            if day == w[1]:
+                return True
+            continue
+        a, b = w[0], w[1]
+        days = w[2] if len(w) > 2 else None
+        if a < b:
+            if a <= m < b and (days is None or wd in days):
+                return True
+        elif m >= a and (days is None or wd in days):
+            return True
+        elif m < b and (days is None or (wd - 1) % 7 in days):
+            return True
+    return False
 
 
 class Trader:
@@ -142,7 +263,9 @@ class Trader:
         self.last_step: Optional[dt.datetime] = None
         self.last_bar: Optional[dt.datetime] = None
         self.stale_after = dt.timedelta(minutes=5)
+        self.journal = None  # audit.Journal: every decision, hash-chained, written at the time
         self._load()
+        self._reconciled = False
 
     # ---------------------------------------------------------------- persistence
     def _load(self):
@@ -178,6 +301,13 @@ class Trader:
         self.events.append(line)
         del self.events[:-500]
         self.log(line)
+        if self.journal is not None:
+            try:
+                d = dict(mark or {})
+                self.journal.write(now.isoformat(), d.pop("kind", "event"), msg,
+                                   **{k: v for k, v in d.items() if isinstance(v, (int, float, str))})
+            except Exception as e:  # the journal must never stop trading
+                self.log(f"journal write failed: {e!r}")
         if mark:
             m = {"t": now.isoformat(), "text": msg}
             m.update({k: v for k, v in mark.items() if v is not None})
@@ -188,6 +318,16 @@ class Trader:
     def step(self, now: dt.datetime, bars) -> None:
         self.last_step = now
         self.last_bar = bars[-1].t if bars else None
+        if not self._reconciled:
+            # Rebuild the open-position baseline from the broker before managing trades.
+            # Otherwise the first post-restart _record() can miss positions already open in MT5.
+            try:
+                self._seen = {p.id: p for p in self.b.positions()}
+                self._reconciled = True
+                if self._seen:
+                    self._say(now, f"restart reconciliation: tracking {len(self._seen)} open broker position(s)")
+            except Exception as e:
+                self.log(f"restart reconciliation failed; will retry: {e!r}")
         c = self.control
         if c.reset_halt:
             c.reset_halt = False
@@ -348,6 +488,10 @@ class Trader:
             self.book.pending.pop(it.sleeve, None)
             return
         block = self.risk.entry_block(self.b.spread())
+        ev = news_near(now, self.control.news, self.control.news_before, self.control.news_after) \
+            if self.control.news else None
+        if not block and ev:
+            block = f"news {ev}"
         if block:
             self._say(now, f"{it.sleeve}: skip entry, {block}",
                       {"kind": "skip", "sleeve": it.sleeve, "price": self.b.price(), "reason": block})
@@ -471,6 +615,10 @@ class Trader:
             "day_pct": (eq / st.day_start - 1) * 100 if st.day_start else 0.0,
             "dd_pct": (1 - eq / st.peak) * 100 if st.peak else 0.0,
             "size_mult": self.risk.size_mult(eq), "halted": st.halted, "quiet": bool(getattr(self, "_quiet", False)),
+            "news": news_near(self.last_step, self.control.news, self.control.news_before,
+                              self.control.news_after) if self.last_step and self.control.news else None,
+            "next_news": next((f"{n} {t:%m-%d %H:%M}" for t, n in self.control.news
+                               if self.last_step and t > self.last_step), None),
             "spread": self.b.spread(), "paused": self.control.paused,
             "limits": asdict(self.risk.lim),
             "sleeves": [{"name": s.name, "weight": s.weight,

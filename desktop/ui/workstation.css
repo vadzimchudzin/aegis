@@ -127,3 +127,24 @@ html[data-style="terminal"] .pw-group,html[data-style="terminal"] .pw-facts-4{--
 html[data-style="terminal"] .window-buttons,html[data-style="terminal"] .window-buttons button{border-radius:3px}
 .pw-params input{height:26px;padding:0 6px;font:10px var(--mono);background:var(--v-fill);border:1px solid var(--line);border-radius:6px;color:var(--text)}.pw-params td{padding:3px 4px}.pw-params .research-button{height:24px;padding:0 8px}
 #opResult .pw-table{margin-top:8px}#opResult canvas{margin-top:8px}
+/* diagnostics: one row per module */
+.diag-list{display:flex;flex-direction:column;gap:6px;margin:12px 0}
+.diag-row{display:grid;grid-template-columns:10px 150px 150px 1fr 240px 44px;align-items:center;gap:12px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-1);font-size:12.5px}
+.diag-dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+.diag-row[data-tone="ok"] .diag-dot{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+.diag-row[data-tone="warn"] .diag-dot{background:var(--gold)}
+.diag-row[data-tone="bad"] .diag-dot{background:var(--red);box-shadow:0 0 8px var(--red)}
+.diag-row[data-tone="bad"]{border-color:color-mix(in srgb,var(--red) 45%,transparent)}
+.diag-name{font-weight:600}.diag-state{color:var(--muted)}
+.diag-row[data-tone="ok"] .diag-state{color:var(--cyan)}.diag-row[data-tone="warn"] .diag-state{color:var(--gold)}.diag-row[data-tone="bad"] .diag-state{color:var(--red)}
+.diag-detail{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diag-row:hover .diag-detail{white-space:normal}
+.diag-strip{width:240px;height:14px;border-radius:3px;background:#8881}
+.diag-up{font:11px var(--mono);color:var(--muted);text-align:right}
+html[data-style="terminal"] .diag-row{border-radius:0}
+@media (max-width:1100px){.diag-row{grid-template-columns:10px 130px 1fr;}.diag-detail,.diag-strip,.diag-up{grid-column:2/-1}}
+.settings-group{padding:14px 10px 6px;font:10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2,var(--muted))}
+html[data-style="terminal"] .settings-group{font-family:var(--sans);letter-spacing:0;text-transform:none}
+.diag-journal{margin-top:14px}
+#journalState[data-tone="ok"]{color:var(--cyan)}#journalState[data-tone="bad"]{color:var(--red)}
+.settings-pane code{font:11px var(--mono);padding:1px 4px;border-radius:4px;background:var(--surface-2);color:var(--text)}

@@ -21,6 +21,11 @@ test('the account attaches to the open MT5 like G3Po: no login, no password, old
   assert.deepEqual(account.args(), ['--path', 'C:/MT5/terminal64.exe', '--symbol', 'XAUUSD', '--server-offset', '7']);
   assert.deepEqual(account.traderArgs().slice(-2), ['--quiet', '22:00-02:00, 12:30-13:00']);
   assert.throws(() => account.save({ quiet: '25:00-01:00' }), /ЧЧ:ММ/);
+  assert.equal(account.save({ quiet: 'ПТ 12:00 - 13:00, пн+ср 08:25-08:35, 2026-12-26, праздники', fridayClose: '16:30' }).quiet,
+    'пт 12:00-13:00, пн+ср 08:25-08:35, 2026-12-26, праздники');
+  assert.deepEqual(account.traderArgs().slice(-2), ['--friday-close', '16:30']);
+  assert.throws(() => account.save({ quiet: 'xx 12:00-13:00' }), /ЧЧ:ММ/);
+  assert.throws(() => account.save({ fridayClose: '18:00' }), /пятницу/);
 });
 
 test('the chart feed starts with the account, follows the timeframe and restarts on a new terminal', () => {

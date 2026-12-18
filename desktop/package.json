@@ -47,6 +47,10 @@
       {
         "from": "build/aegis.ico",
         "to": "aegis.ico"
+      },
+      {
+        "from": "../crates/aegis-core/data/calendar.csv",
+        "to": "aegis-calendar.csv"
       }
     ],
     "win": {

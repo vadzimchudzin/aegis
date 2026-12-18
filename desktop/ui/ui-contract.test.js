@@ -45,7 +45,7 @@ test('the page carries no slogans, numbered kickers or game words', () => {
 });
 
 test('settings open on every group and the chart has its controls', () => {
-  for (const pane of ['account', 'risk', 'strategies', 'agents', 'telegram', 'scanner', 'view']) {
+  for (const pane of ['account', 'risk', 'schedule', 'strategies', 'agents', 'telegram', 'scanner', 'system', 'view']) {
     assert.ok(html.includes(`data-pane="${pane}"`), `no settings group ${pane}`);
   }
   for (const id of ['mainChart', 'tfSwitch', 'chartToggles', 'decisionList', 'accountForm', 'accountChip', 'styleSwitch', 'themeSwitch'])

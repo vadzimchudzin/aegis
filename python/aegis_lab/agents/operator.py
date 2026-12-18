@@ -63,6 +63,31 @@ def money(x) -> str:
     return f"${x:,.2f}".replace(",", " ")
 
 
+class SilenceAlarm:
+    """Tells Telegram once when the trader stops writing its status, and once when it is back.
+    The app restarts a silent trader; this is for the person on the phone, who may need to act
+    (VPS down, MT5 logged out) when the restart does not help."""
+
+    def __init__(self, after: float = 120.0):
+        self.after, self.down = after, False
+
+    def check(self, s: dict, now=None) -> Optional[str]:
+        now = now or dt.datetime.now(dt.timezone.utc)
+        written = (s or {}).get("written")
+        if (s or {}).get("stopped"):
+            self.down = False
+            return None
+        age = (now - dt.datetime.fromisoformat(written)).total_seconds() if written else None
+        silent = age is not None and age > self.after  # no file at all: the trader was never started
+        if silent and not self.down:
+            self.down = True
+            return f"🚨 Автотрейдер молчит {int(age // 60)} мин. Приложение пробует перезапуск. Проверьте VPS и MT5, если не вернётся."
+        if not silent and self.down:
+            self.down = False
+            return "✅ Автотрейдер снова на связи."
+        return None
+
+
 def status_text(s: dict, stale_after: float = 180.0) -> str:
     if not s:
         return "Нет данных от автотрейдера: он не запущен или файл статуса недоступен."
