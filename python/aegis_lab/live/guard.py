@@ -2,7 +2,7 @@
 
 A terminal can hang (no ticks, no answers) without exiting. Reconnecting does not help then:
 the guard kills that one terminal (by its own path, never other installs) and starts it again.
-After any reconnect it checks the terminal is still on the same account; if not, entries stop
+After any reconnect it checks the terminal is still on the same account; if not, order management stops
 until a person looks, because orders must never go to an account nobody chose.
 """
 from __future__ import annotations
@@ -56,13 +56,18 @@ def restart_terminal(exe: Optional[str], kill: Optional[Callable[[str], None]] =
     return True
 
 
-def same_account(mt5, login: int) -> Optional[str]:
-    """None if the terminal is still on `login`, else the problem to show and report."""
+class AccountMismatch(RuntimeError):
+    """The trader must not execute a step or send an order on another account."""
+
+
+def same_account(mt5, login: int, server: Optional[str] = None) -> Optional[str]:
+    """None if the terminal is still on the chosen account, otherwise a problem."""
     acc = mt5.account_info()
     if acc is None or not getattr(acc, "login", 0):
-        return "MT5 не вошёл в счёт после переподключения"
-    if int(acc.login) != int(login):
-        return f"в MT5 теперь счёт #{acc.login}, а торговали #{login}: входы остановлены"
+        return "MT5 не вошёл в счёт: активный счёт не подтверждён"
+    if int(acc.login) != int(login) or (server is not None and getattr(acc, "server", None) != server):
+        return (f"MT5 сменил счёт или сервер (ожидался #{login} на {server or 'выбранном сервере'}): "
+                f"торговые команды заблокированы (текущий счёт #{acc.login})")
     return None
 
 

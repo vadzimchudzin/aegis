@@ -19,9 +19,10 @@ import os
 import pathlib
 import time
 import urllib.request
+from typing import Optional
 
 from .broker import MT5Broker, PaperBroker
-from .guard import AccountLock, restart_terminal, same_account, should_restart, terminal_exe
+from .guard import AccountLock, AccountMismatch, restart_terminal, same_account, should_restart, terminal_exe
 from .engine import friday_close, load_news, Control, RiskLimits, RiskManager, RiskState, Trader, parse_quiet
 from .sleeves import Bar, portfolio
 
@@ -86,11 +87,14 @@ def read_control(path: pathlib.Path, trader: Trader) -> None:
             trader.stop_requested = True
 
 
-def write_status(path: pathlib.Path, trader: Trader, extra: dict) -> None:
-    try:
-        d = trader.status()
-    except Exception as e:  # the terminal went away mid-read
-        d = {"error": repr(e)}
+def write_status(path: pathlib.Path, trader: Trader, extra: dict, account_block: Optional[str] = None) -> None:
+    if account_block:
+        d = {"error": account_block, "paused": True}
+    else:
+        try:
+            d = trader.status()
+        except Exception as e:  # the terminal went away mid-read
+            d = {"error": repr(e)}
     d.update(extra, written=dt.datetime.now(dt.timezone.utc).isoformat())
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, default=str), encoding="utf-8")
@@ -115,6 +119,18 @@ def replay(trader: Trader, broker: PaperBroker, bars, report_every_day=False):
         if report_every_day and b.t.hour == 17 and b.t.minute == 5:
             print(trader.report(b.t))
     return broker
+
+
+def configure_trader(tr: Trader, a: argparse.Namespace) -> None:
+    tr._friday = friday_close(a.friday_close)
+    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
+    if a.journal:
+        from .audit import Journal
+        tr.journal = Journal(a.journal)
+    if a.news:
+        tr.control.news = load_news(a.news)
+        tr.control.news_before = tr.control.news_after = a.news_minutes
+        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
 
 
 def main() -> None:
@@ -162,15 +178,7 @@ def main() -> None:
             bars = [b for b in bars if b.t >= dt.datetime.fromisoformat(a.start)]
         br = PaperBroker(a.equity)
         tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), None, log=lambda s: None)
-        tr._friday = friday_close(a.friday_close)
-    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
-    if a.journal:
-        from .audit import Journal
-        tr.journal = Journal(a.journal)
-    if a.news:
-        tr.control.news = load_news(a.news)
-        tr.control.news_before = tr.control.news_after = a.news_minutes
-        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
+        configure_trader(tr, a)
         replay(tr, br, bars, report_every_day=False)
         by = {}
         for c in br.closed:
@@ -206,16 +214,25 @@ def main() -> None:
     atexit.register(lock.release)
     br = MT5Broker(mt5, a.symbol, a.server_offset)
     tr = Trader(br, _sleeves(a), RiskManager(lim, RiskState()), pathlib.Path(a.state))
-    tr._friday = friday_close(a.friday_close)
-    tr.control.quiet = parse_quiet(a.quiet) + tr._friday
-    if a.news:
-        tr.control.news = load_news(a.news)
-        tr.control.news_before = tr.control.news_after = a.news_minutes
-        print(f"news filter: {len(tr.control.news)} events, ±{a.news_minutes} min", flush=True)
+    configure_trader(tr, a)
     status = pathlib.Path(a.status) if a.status else None
     control = pathlib.Path(a.control) if a.control else None
     extra = {"account": int(acc.login), "server": acc.server, "demo": demo, "scale": a.scale,
              "currency": acc.currency, "pid": os.getpid(), "problems": []}
+    account_block = None
+
+    def require_original_account() -> None:
+        nonlocal account_block
+        if not account_block:
+            problem = same_account(mt5, acc.login, acc.server)
+            if problem:
+                account_block = f"{problem}. Проверьте счёт в MT5 и перезапустите автотрейдер."
+                extra["problems"].append(account_block)
+                post_report(f"Aegis: {account_block}")
+        if account_block:
+            raise AccountMismatch(account_block)
+
+    br.before_send = require_original_account
     shadow = None
     if a.shadow:
         from .shadow import Shadow
@@ -228,16 +245,18 @@ def main() -> None:
     post_report(f"Aegis trader started on {acc.server} #{acc.login} ({'demo' if demo else 'REAL'}), "
                 f"equity {br.equity():,.2f}, scale {a.scale}.")
     exe = a.path or terminal_exe(mt5.terminal_info())
-    last, fails = None, 0
+    last, last_status, fails = None, None, 0
     while True:
         now = ny_now()
         if control:
             read_control(control, tr)
-        if now != last:
+        if now != last and not account_block:
             last = now
             try:
-                if not mt5.terminal_info() or not getattr(mt5.terminal_info(), "connected", True):
+                terminal = mt5.terminal_info()
+                if not terminal or not getattr(terminal, "connected", True):
                     raise ConnectionError("terminal not connected to the broker")
+                require_original_account()
                 bars = br.bars(3000)
                 tr.step(now, bars)
                 fails = 0
@@ -250,6 +269,8 @@ def main() -> None:
                 extra["problems"] = [p for p in extra["problems"] if not p.startswith("step")]
                 if now.hour == 17 and now.minute == 5:
                     post_report(tr.report(now))
+            except AccountMismatch:
+                pass  # only a person restarting the trader clears the account block
             except Exception as e:
                 fails += 1
                 msg = f"step failed {fails}x: {e!r}"
@@ -264,20 +285,20 @@ def main() -> None:
                     time.sleep(20)
                 time.sleep(min(30, 2 * fails))
                 if mt5.initialize(**kw):
-                    wrong = same_account(mt5, acc.login)
-                    if wrong and not tr.control.paused:
-                        tr.control.paused = True
-                        extra["problems"].append(wrong)
-                        post_report(f"Aegis: {wrong}")
-            if status:
-                write_status(status, tr, extra)
+                    try:
+                        require_original_account()
+                    except AccountMismatch:
+                        pass
+        if status and now != last_status:
+            write_status(status, tr, extra, account_block)
+            last_status = now
         if getattr(tr, "stop_requested", False):
             tr.save()
             if shadow:
                 shadow.save()
             extra["stopped"] = True
             if status:
-                write_status(status, tr, extra)
+                write_status(status, tr, extra, account_block)
             post_report("Aegis trader stopped by a person. Open trades keep their stops.")
             mt5.shutdown()
             return

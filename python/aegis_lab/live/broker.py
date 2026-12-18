@@ -250,6 +250,7 @@ class MT5Broker(Broker):
             raise RuntimeError(f"{symbol} is not available on this account")
         self.info = mt5.symbol_info(symbol)
         self.last_retcode = None
+        self.before_send = None  # optional live account guard
         import time as _t
 
         self.sleep = _t.sleep
@@ -311,6 +312,8 @@ class MT5Broker(Broker):
             and "position" not in req and "magic" in req
         before = self._tickets(req["magic"]) if opening else None
         for i in range(tries):
+            if self.before_send is not None:
+                self.before_send()
             if i and before is not None and self.last_retcode in self.AMBIGUOUS:
                 # never send an entry twice: a lost answer can hide an order that went through
                 now = self._tickets(req["magic"])
@@ -332,6 +335,8 @@ class MT5Broker(Broker):
                 return None
             sleep(0.5 * (i + 1))
         if before is not None and self.last_retcode in self.AMBIGUOUS:
+            if self.before_send is not None:
+                self.before_send()
             new = (self._tickets(req["magic"]) or set()) - before
             if new:
                 return min(new)

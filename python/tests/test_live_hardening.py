@@ -2,15 +2,21 @@
 and the MT5 adapter's retries and passed-stop fallback (against a fake terminal)."""
 
 import datetime as dt
+import io
 import json
 import pathlib
+import sys
 import tempfile
 import types
 import unittest
 
+from unittest.mock import Mock, patch
+
+from aegis_lab.live import __main__ as cli, audit
 from aegis_lab.live.__main__ import read_control, write_status
 from aegis_lab.live.broker import MT5Broker, PaperBroker
 from aegis_lab.live.engine import RiskLimits, RiskManager, RiskState, Trader
+from aegis_lab.live.guard import AccountMismatch
 from aegis_lab.live.sleeves import Bar, RangeBreakout, Timed
 
 from tests.test_live import flat_bars, run
@@ -125,6 +131,75 @@ class HardeningTest(unittest.TestCase):
         self.assertNotIn("ny_orb15", tr.book.pending)
 
 
+class TraderCliTest(unittest.TestCase):
+    def test_paper_replay_runs_without_news(self):
+        bars = flat_bars(dt.datetime(2026, 3, 3, 18, 0), 8 * 60 + 10)
+        with patch.object(sys, "argv", ["live", "--broker", "paper", "--replay", "bars.csv"]), \
+                patch.object(cli, "load_bars", return_value=bars), \
+                patch.object(cli, "_sleeves", return_value=[asia()]), \
+                patch.object(sys, "stdout", io.StringIO()) as out:
+            cli.main()
+        self.assertIn("trades    1", out.getvalue())
+        self.assertIn("equity", out.getvalue())
+
+    def test_live_journal_and_sticky_block_after_account_switch_on_reconnect(self):
+        start = dt.datetime(2026, 3, 3, 12, 0)
+        expected = types.SimpleNamespace(login=41, server="Demo", currency="USD", trade_mode=0)
+        wrong = types.SimpleNamespace(login=41, server="Other", currency="USD", trade_mode=0)
+        mt5 = Mock()
+        mt5.account_info.side_effect = [expected, expected, wrong]
+        mt5.initialize.return_value = True
+        mt5.ACCOUNT_TRADE_MODE_DEMO = 0
+        connected = types.SimpleNamespace(connected=True, path="/mt5")
+        disconnected = types.SimpleNamespace(connected=False, path="/mt5")
+        # Start, first step (connected), next step (reconnect to the wrong server).
+        mt5.terminal_info.side_effect = [connected, connected, disconnected]
+        broker = Mock()
+        broker.check_clock.return_value = None
+        broker.equity.return_value = 10_000
+        tr = Mock(spec=Trader)
+        tr.status.return_value = {}
+        tr.control = types.SimpleNamespace(paused=False, flatten=False, reset_halt=False)
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = pathlib.Path(folder)
+            journal, status, control = (base / name for name in ("audit.jsonl", "status.json", "control.json"))
+
+            def step(now, _bars):
+                tr.journal.write(now.isoformat(), "test", "first step")
+            tr.step.side_effect = step
+
+            def clock():
+                yield start  # time-zone startup check
+                # Rewrite paused=false after the reconnect and then stop the process. The
+                # trader must never call step (including flatten) or read live status again.
+                for i in range(4):
+                    control.write_text(json.dumps({"paused": i == 1, "flatten": i == 2,
+                                                   "stop": i == 3, "seq": i}), encoding="utf-8")
+                    yield start + dt.timedelta(minutes=i)
+
+            argv = ["live", "--broker", "mt5", "--journal", str(journal), "--status", str(status),
+                    "--control", str(control), "--state", str(base / "state.json")]
+            with patch.dict(sys.modules, {"MetaTrader5": mt5}), patch.dict("os.environ", {"AEGIS_LOCK_DIR": folder}), \
+                    patch.object(sys, "argv", argv), patch.object(cli, "ny_now", side_effect=clock()), \
+                    patch.object(cli, "MT5Broker", return_value=broker), patch.object(cli, "Trader", return_value=tr), \
+                    patch.object(cli.time, "sleep"), patch.object(cli, "post_report") as report:
+                cli.main()
+
+            records = audit.read(journal)
+            self.assertTrue(audit.verify(records)[0])
+            self.assertEqual([r["text"] for r in records], ["first step"])
+            snapshot = json.loads(status.read_text(encoding="utf-8"))
+            self.assertTrue(snapshot["paused"])
+            self.assertTrue(snapshot["stopped"])
+            self.assertIn("сменил счёт или сервер", snapshot["error"])
+            self.assertEqual(len(snapshot["problems"]), 2)
+            self.assertEqual(tr.step.call_count, 1)
+            self.assertEqual(tr.status.call_count, 1)
+            self.assertEqual(mt5.initialize.call_count, 2)
+            self.assertEqual(sum("сменил счёт" in args[0] for args, _ in report.call_args_list), 1)
+
+
 class FakeMT5:
     ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 0, 1, 4, 5
     TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_REMOVE = 1, 5, 6, 8
@@ -179,6 +254,13 @@ class MT5AdapterTest(unittest.TestCase):
         m.positions_get = lambda symbol=None: list(m.positions)
         m.orders_get = lambda symbol=None: []
         self.assertEqual(b.market("asia", 1, 0.1, 1990.0), 777)
+        self.assertEqual(len(m.sent), 1)
+
+    def test_account_guard_stops_order_retry(self):
+        m, b = self.broker([10004])  # requote, then the account changes
+        b.before_send = Mock(side_effect=[None, AccountMismatch("different account")])
+        with self.assertRaises(AccountMismatch):
+            b.market("asia", 1, 0.1, 1990.0)
         self.assertEqual(len(m.sent), 1)
 
     def test_permanent_error_is_not_retried(self):
